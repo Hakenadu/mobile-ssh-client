@@ -1,6 +1,7 @@
 import {
   ChangeDetectionStrategy,
   Component,
+  computed,
   ElementRef,
   OnDestroy,
   afterNextRender,
@@ -15,44 +16,82 @@ import { FitAddon } from '@xterm/addon-fit';
 import { WebLinksAddon } from '@xterm/addon-web-links';
 import { SearchAddon } from '@xterm/addon-search';
 import { Unicode11Addon } from '@xterm/addon-unicode11';
-import { Backend } from '../core/backend';
+import { WebglAddon } from '@xterm/addon-webgl';
+import { ClipboardAddon } from '@xterm/addon-clipboard';
+import { Backend, PixelSize } from '../core/backend';
 import { Session } from '../core/session.service';
 import { StoreService } from '../core/store.service';
 import { DialogService } from '../ui/dialog.service';
 import { IconComponent } from '../ui/icon.component';
-import { LineTracker, Suggestion, computeSuggestions, parseOsc7, shellIntegrationScript } from './completion';
+import {
+  LineTracker,
+  Suggestion,
+  computeSuggestions,
+  parseOsc7,
+  shellIntegrationScript,
+} from './completion';
 import { DirCache } from '../files/dir-cache';
+import { SpecialKey, applyCtrl, encodeSpecialKey } from './keys';
 
 interface ExtraKey {
   label: string;
+  /** Literal text to send (single chars get the sticky modifiers applied). */
   send?: string;
-  mod?: 'ctrl' | 'alt';
+  /** Special key, encoded according to the terminal modes and modifiers. */
+  key?: SpecialKey;
+  mod?: Modifier;
   icon?: string;
   title?: string;
+  /** Auto-repeat while held (arrows, PgUp/PgDn, Del). */
+  repeat?: boolean;
 }
 
-const EXTRA_KEYS: ExtraKey[] = [
-  { label: 'Esc', send: '\x1b' },
-  { label: 'Tab', send: '\t' },
+type Modifier = 'ctrl' | 'alt' | 'shift' | 'fn';
+
+const MOD_KEYS: ExtraKey[] = [
+  { label: 'Esc', key: 'esc' },
+  { label: 'Tab', key: 'tab' },
   { label: 'Ctrl', mod: 'ctrl' },
   { label: 'Alt', mod: 'alt' },
-  { label: '', icon: 'arrow-up', send: '\x1b[A', title: 'Hoch' },
-  { label: '', icon: 'arrow-down', send: '\x1b[B', title: 'Runter' },
-  { label: '', icon: 'arrow-left', send: '\x1b[D', title: 'Links' },
-  { label: '', icon: 'arrow-right', send: '\x1b[C', title: 'Rechts' },
+  { label: '⇧', mod: 'shift', title: 'Shift' },
+];
+
+const ARROW_KEYS: ExtraKey[] = [
+  { label: '', icon: 'arrow-up', key: 'up', title: 'Hoch', repeat: true },
+  { label: '', icon: 'arrow-down', key: 'down', title: 'Runter', repeat: true },
+  { label: '', icon: 'arrow-left', key: 'left', title: 'Links', repeat: true },
+  { label: '', icon: 'arrow-right', key: 'right', title: 'Rechts', repeat: true },
+];
+
+const MAIN_KEYS: ExtraKey[] = [
+  ...MOD_KEYS,
+  ...ARROW_KEYS,
+  { label: 'Fn', mod: 'fn', title: 'Funktionstasten F1–F12' },
   { label: '/', send: '/' },
   { label: '-', send: '-' },
   { label: '|', send: '|' },
   { label: '~', send: '~' },
-  { label: 'Home', send: '\x1b[H' },
-  { label: 'End', send: '\x1b[F' },
-  { label: 'PgUp', send: '\x1b[5~' },
-  { label: 'PgDn', send: '\x1b[6~' },
+  { label: 'Home', key: 'home' },
+  { label: 'End', key: 'end' },
+  { label: 'PgUp', key: 'pgup', repeat: true },
+  { label: 'PgDn', key: 'pgdn', repeat: true },
+  { label: 'Del', key: 'del', repeat: true },
   { label: '^C', send: '\x03', title: 'Abbrechen (Ctrl+C)' },
   { label: '^D', send: '\x04', title: 'EOF (Ctrl+D)' },
   { label: '^Z', send: '\x1a', title: 'Pausieren (Ctrl+Z)' },
   { label: '^R', send: '\x12', title: 'History-Suche (Ctrl+R)' },
   { label: '^L', send: '\x0c', title: 'Bildschirm leeren' },
+];
+
+const FN_KEYS: ExtraKey[] = [
+  ...MOD_KEYS,
+  { label: 'Fn', mod: 'fn', title: 'Zurück zu den normalen Tasten' },
+  ...Array.from({ length: 12 }, (_, i) => ({ label: `F${i + 1}`, key: `f${i + 1}` as SpecialKey })),
+  { label: 'Ins', key: 'ins' },
+  { label: 'Del', key: 'del', repeat: true },
+  { label: 'Home', key: 'home' },
+  { label: 'End', key: 'end' },
+  ...ARROW_KEYS,
 ];
 
 const THEME = {
@@ -98,15 +137,21 @@ export class TerminalComponent implements OnDestroy {
   private host = viewChild.required<ElementRef<HTMLDivElement>>('host');
   private searchInput = viewChild<ElementRef<HTMLInputElement>>('searchInput');
 
-  readonly keys = EXTRA_KEYS;
   readonly ctrl = signal(false);
   readonly alt = signal(false);
+  readonly shift = signal(false);
+  readonly fn = signal(false);
+  readonly keys = computed(() => (this.fn() ? FN_KEYS : MAIN_KEYS));
+  /** A full-screen / mouse-driven program (vim, htop, opencode …) owns the terminal. */
+  readonly tui = signal(false);
   readonly suggestions = signal<Suggestion[]>([]);
   readonly exited = signal<number | null | undefined>(undefined);
   readonly searching = signal(false);
   readonly showKeys = signal(matchMedia('(pointer: coarse)').matches);
 
   private term?: Terminal;
+  private webgl?: WebglAddon;
+  private webglFailures = 0;
   private fit = new FitAddon();
   private search = new SearchAddon();
   private shellId?: string;
@@ -119,12 +164,28 @@ export class TerminalComponent implements OnDestroy {
   private suggestSeq = 0;
   private dirCache!: DirCache;
   private disposed = false;
+  private sentSize = '';
+  private repeatDelay?: ReturnType<typeof setTimeout>;
+  private repeatTimer?: ReturnType<typeof setInterval>;
+  private repeatFired = false;
+  private cleanup: (() => void)[] = [];
 
   constructor() {
     afterNextRender(() => void this.init());
     effect(() => {
       // Refit when the tab becomes visible again.
       if (this.active()) setTimeout(() => this.refit(), 30);
+    });
+    effect(() => {
+      const gpu = this.store.settings().gpuRendering;
+      if (!this.term?.element) return;
+      if (gpu && !this.webgl) {
+        this.webglFailures = 0;
+        this.loadWebgl(this.term);
+      } else if (!gpu && this.webgl) {
+        this.webgl.dispose();
+        this.webgl = undefined;
+      }
     });
     effect(() => {
       const size = this.store.settings().fontSize;
@@ -149,6 +210,10 @@ export class TerminalComponent implements OnDestroy {
       macOptionIsMeta: true,
       theme: THEME,
       smoothScrollDuration: 80,
+      // Wide glyphs (emoji, CJK, Nerd-Font icons) must not bleed into the next cell.
+      rescaleOverlappingGlyphs: true,
+      // Let TUIs query the window/cell size (CSI 14/16/18 t) - read-only, harmless.
+      windowOptions: { getWinSizePixels: true, getCellSizePixels: true, getWinSizeChars: true },
     });
     this.term = term;
     term.loadAddon(this.fit);
@@ -157,7 +222,20 @@ export class TerminalComponent implements OnDestroy {
     const unicode = new Unicode11Addon();
     term.loadAddon(unicode);
     term.unicode.activeVersion = '11';
+    // OSC 52: lets vim/tmux/opencode copy to the device clipboard. Reading the
+    // clipboard from the remote side is deliberately not allowed.
+    term.loadAddon(
+      new ClipboardAddon(undefined, {
+        readText: () => '',
+        writeText: (_sel, text) => navigator.clipboard?.writeText(text).catch(() => undefined),
+      }),
+    );
     term.open(this.host().nativeElement);
+    this.loadWebgl(term);
+    void document.fonts?.ready.then(() => {
+      this.webgl?.clearTextureAtlas();
+      this.refit();
+    });
     const ta = this.host().nativeElement.querySelector('textarea');
     if (ta) {
       ta.setAttribute('autocapitalize', 'off');
@@ -175,7 +253,18 @@ export class TerminalComponent implements OnDestroy {
     });
 
     term.onData((d) => this.userInput(d));
-    term.onWriteParsed(() => this.scheduleSuggestions());
+    // Legacy (X10) mouse reports with coordinates > 95 are raw bytes.
+    term.onBinary((d) => {
+      if (this.shellId && this.exited() === undefined)
+        void this.backend.writeShell(this.shellId, d, true).catch(() => undefined);
+    });
+    term.onWriteParsed(() => {
+      this.updateTuiState();
+      this.scheduleSuggestions();
+    });
+    term.buffer.onBufferChange(() => this.updateTuiState());
+    term.onResize(() => this.scheduleResize());
+    this.setupTouchScroll(this.host().nativeElement);
     term.textarea?.addEventListener('focus', () => (session.lastTerminal = this.tabId()));
 
     session.registerSink(this.tabId(), {
@@ -185,22 +274,43 @@ export class TerminalComponent implements OnDestroy {
 
     this.resizeObs = new ResizeObserver(() => this.refit());
     this.resizeObs.observe(this.host().nativeElement);
+    // The on-screen keyboard shrinks the visual viewport; refit so the TUI's
+    // bottom lines (status bar, input box) stay visible above it.
+    const vv = window.visualViewport;
+    if (vv) {
+      const onVv = () => this.refit();
+      vv.addEventListener('resize', onVv);
+      this.cleanup.push(() => vv.removeEventListener('resize', onVv));
+    }
 
     try {
-      this.shellId = await this.backend.openShell(session.connId, term.cols, term.rows, {
-        onData: (bytes) => {
-          term.write(bytes);
-          this.armIntegration();
+      this.sentSize = `${term.cols}x${term.rows}`;
+      this.shellId = await this.backend.openShell(
+        session.connId,
+        term.cols,
+        term.rows,
+        {
+          onData: (bytes) => {
+            term.write(bytes);
+            this.armIntegration();
+          },
+          onExit: (code) => {
+            this.exited.set(code);
+            term.write(
+              `\r\n\x1b[2m[Sitzung beendet${code != null ? `, Exit-Code ${code}` : ''}]\x1b[0m\r\n`,
+            );
+          },
         },
-        onExit: (code) => {
-          this.exited.set(code);
-          term.write(`\r\n\x1b[2m[Sitzung beendet${code != null ? `, Exit-Code ${code}` : ''}]\x1b[0m\r\n`);
-        },
-      });
+        this.pixelSize(),
+      );
       if (this.disposed) void this.backend.closeShell(this.shellId);
+      // The view may have been refitted while the channel was opening.
+      this.scheduleResize();
       if (this.active()) term.focus();
     } catch (e) {
-      term.write(`\x1b[31mShell konnte nicht geöffnet werden: ${e instanceof Error ? e.message : e}\x1b[0m\r\n`);
+      term.write(
+        `\x1b[31mShell konnte nicht geöffnet werden: ${e instanceof Error ? e.message : e}\x1b[0m\r\n`,
+      );
       this.exited.set(null);
     }
   }
@@ -214,7 +324,11 @@ export class TerminalComponent implements OnDestroy {
       this.integrated = true;
       const session = this.session();
       const shell = session.shellName;
-      if (this.store.settings().shellIntegration && (shell === 'bash' || shell === 'zsh') && !this.backend.isDemo) {
+      if (
+        this.store.settings().shellIntegration &&
+        (shell === 'bash' || shell === 'zsh') &&
+        !this.backend.isDemo
+      ) {
         const probe = shellIntegrationScript(9);
         const x = this.term.buffer.active.cursorX;
         const rows = Math.floor((x + probe.length - 1) / this.term.cols) + 1;
@@ -225,18 +339,116 @@ export class TerminalComponent implements OnDestroy {
     }, 450);
   }
 
+  private loadWebgl(term: Terminal) {
+    // GPU renderer: much faster for full-screen TUIs. Falls back to the DOM
+    // renderer when WebGL2 is unavailable or the context keeps getting lost.
+    if (this.webglFailures > 2 || !this.store.settings().gpuRendering) return;
+    try {
+      const gl = new WebglAddon();
+      gl.onContextLoss(() => {
+        this.webglFailures++;
+        gl.dispose();
+        this.webgl = undefined;
+        setTimeout(() => !this.disposed && this.term && this.loadWebgl(this.term), 500);
+      });
+      term.loadAddon(gl);
+      this.webgl = gl;
+    } catch {
+      this.webglFailures = 99;
+      this.webgl = undefined;
+    }
+  }
+
+  /** Alternate screen or mouse tracking ⇒ a TUI is running. */
+  private updateTuiState() {
+    const term = this.term;
+    if (!term) return;
+    const tui = term.buffer.active.type === 'alternate' || term.modes.mouseTrackingMode !== 'none';
+    if (tui === this.tui()) return;
+    this.tui.set(tui);
+    // Whatever was typed inside the TUI says nothing about the shell's line.
+    this.tracker.reset();
+    if (tui) {
+      clearTimeout(this.suggestTimer);
+      this.suggestSeq++;
+      this.suggestions.set([]);
+    }
+  }
+
+  /** Turns vertical swipes into wheel events while a TUI runs: xterm.js then
+   *  sends mouse-wheel reports (or arrow keys in the alternate screen). */
+  private setupTouchScroll(el: HTMLElement) {
+    let lastY: number | null = null;
+    let acc = 0;
+    const start = (e: TouchEvent) => {
+      lastY = this.tui() && e.touches.length === 1 ? e.touches[0].clientY : null;
+      acc = 0;
+    };
+    const move = (e: TouchEvent) => {
+      const target = this.term?.element;
+      if (lastY === null || !target || !this.tui() || e.touches.length !== 1) return;
+      const t = e.touches[0];
+      acc += lastY - t.clientY;
+      lastY = t.clientY;
+      e.preventDefault();
+      e.stopPropagation();
+      const step = Math.max(12, this.cellHeight());
+      while (Math.abs(acc) >= step) {
+        const dir = Math.sign(acc);
+        acc -= dir * step;
+        target.dispatchEvent(
+          new WheelEvent('wheel', {
+            deltaY: dir,
+            deltaMode: WheelEvent.DOM_DELTA_LINE,
+            clientX: t.clientX,
+            clientY: t.clientY,
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+      }
+    };
+    const end = () => (lastY = null);
+    el.addEventListener('touchstart', start, { capture: true, passive: true });
+    el.addEventListener('touchmove', move, { capture: true, passive: false });
+    el.addEventListener('touchend', end, { capture: true, passive: true });
+    el.addEventListener('touchcancel', end, { capture: true, passive: true });
+  }
+
+  private cellHeight(): number {
+    const term = this.term;
+    const screen = term?.element?.querySelector<HTMLElement>('.xterm-screen');
+    return term && screen ? screen.clientHeight / term.rows : 16;
+  }
+
+  private pixelSize(): PixelSize | undefined {
+    const screen = this.term?.element?.querySelector<HTMLElement>('.xterm-screen');
+    return screen && screen.clientWidth
+      ? { width: screen.clientWidth, height: screen.clientHeight }
+      : undefined;
+  }
+
+  private takeModifiers() {
+    const mods = { ctrl: this.ctrl(), alt: this.alt(), shift: this.shift() };
+    this.ctrl.set(false);
+    this.alt.set(false);
+    this.shift.set(false);
+    return mods;
+  }
+
+  /** Input from xterm.js (soft or hardware keyboard), with sticky modifiers applied. */
   private userInput(data: string) {
     if (this.exited() !== undefined) return;
-    let out = data;
-    if (this.ctrl() && data.length === 1) {
-      const c = data.toUpperCase().charCodeAt(0);
-      if (c >= 64 && c <= 95) out = String.fromCharCode(c - 64);
-      else if (data === ' ') out = '\x00';
-      this.ctrl.set(false);
+    if (!this.ctrl() && !this.alt() && !this.shift()) {
+      this.send(data);
+      return;
     }
-    if (this.alt() && data.length === 1) {
-      out = '\x1b' + out;
-      this.alt.set(false);
+    const mods = this.takeModifiers();
+    let out = data;
+    if (data.length === 1) {
+      if (mods.shift) out = out.toUpperCase();
+      if (mods.ctrl) out = applyCtrl(out);
+      if (mods.alt) out = '\x1b' + out;
     }
     this.send(out);
   }
@@ -246,6 +458,11 @@ export class TerminalComponent implements OnDestroy {
     if (!this.shellId) return;
     const session = this.session();
     session.lastTerminal = this.tabId();
+    if (this.tui()) {
+      // Keystrokes for a TUI: no line tracking, no history, no suggestions.
+      this.backend.writeShell(this.shellId, data).catch((e) => this.dialogs.error(e));
+      return;
+    }
     const lineBefore = this.tracker.line;
     const echoed = this.cursorLineMatches(lineBefore);
     const { submitted } = this.tracker.feed(data);
@@ -286,7 +503,11 @@ export class TerminalComponent implements OnDestroy {
     const session = this.session();
     const line = this.tracker.line;
     const usable =
-      this.tracker.reliable && term.buffer.active.type === 'normal' && this.exited() === undefined && this.cursorLineMatches(line);
+      !this.tui() &&
+      this.tracker.reliable &&
+      term.buffer.active.type === 'normal' &&
+      this.exited() === undefined &&
+      this.cursorLineMatches(line);
     if (!usable) {
       this.suggestions.set([]);
       return;
@@ -300,7 +521,7 @@ export class TerminalComponent implements OnDestroy {
       home: session.home,
       listDir: (dir) => this.dirCache.list(dir),
     });
-    if (seq === this.suggestSeq) this.suggestions.set(list);
+    if (seq === this.suggestSeq && !this.tui()) this.suggestions.set(list);
   }
 
   applySuggestion(s: Suggestion) {
@@ -309,21 +530,74 @@ export class TerminalComponent implements OnDestroy {
   }
 
   pressKey(k: ExtraKey) {
-    if (k.mod === 'ctrl') this.ctrl.update((v) => !v);
-    else if (k.mod === 'alt') this.alt.update((v) => !v);
-    else if (k.send) {
-      let data = k.send;
-      if (this.alt()) {
-        data = '\x1b' + data;
-        this.alt.set(false);
-      }
-      if (this.ctrl() && data.length === 1) {
-        this.userInput(data);
-        return;
-      }
-      this.send(data);
+    if (k.mod) {
+      const sig = { ctrl: this.ctrl, alt: this.alt, shift: this.shift, fn: this.fn }[k.mod];
+      sig.update((v) => !v);
+      this.term?.focus();
+      return;
     }
+    if (this.exited() !== undefined) return;
+    const data = this.encodeKey(k, this.takeModifiers());
+    if (data) this.send(data);
     this.term?.focus();
+  }
+
+  private encodeKey(k: ExtraKey, mods: { ctrl: boolean; alt: boolean; shift: boolean }): string {
+    if (k.key) {
+      return encodeSpecialKey(k.key, mods, {
+        applicationCursorKeys: this.term?.modes.applicationCursorKeysMode,
+      });
+    }
+    let data = k.send ?? '';
+    if (data.length === 1) {
+      if (mods.shift) data = data.toUpperCase();
+      if (mods.ctrl) data = applyCtrl(data);
+    }
+    return mods.alt ? '\x1b' + data : data;
+  }
+
+  /** Hold-to-repeat for arrows etc. (vim, htop and opencode need it). A short
+   *  tap is handled by `keyClick`, so swiping the key bar sends nothing. */
+  keyDown(e: PointerEvent, k: ExtraKey) {
+    e.preventDefault();
+    this.stopRepeat();
+    this.repeatFired = false;
+    if (!k.repeat || this.exited() !== undefined) return;
+    this.repeatDelay = setTimeout(() => {
+      const data = this.encodeKey(k, this.takeModifiers());
+      this.repeatFired = true;
+      this.send(data);
+      this.repeatTimer = setInterval(() => this.send(data), 55);
+    }, 400);
+  }
+
+  keyClick(k: ExtraKey) {
+    this.stopRepeat();
+    if (this.repeatFired) {
+      this.repeatFired = false;
+      return;
+    }
+    this.pressKey(k);
+  }
+
+  stopRepeat() {
+    clearTimeout(this.repeatDelay);
+    clearInterval(this.repeatTimer);
+    this.repeatDelay = this.repeatTimer = undefined;
+  }
+
+  isOn(k: ExtraKey): boolean {
+    switch (k.mod) {
+      case 'ctrl':
+        return this.ctrl();
+      case 'alt':
+        return this.alt();
+      case 'shift':
+        return this.shift();
+      case 'fn':
+        return this.fn();
+    }
+    return false;
   }
 
   async paste() {
@@ -362,7 +636,15 @@ export class TerminalComponent implements OnDestroy {
 
   doSearch(q: string, back = false) {
     if (!q) return;
-    const opts = { caseSensitive: false, decorations: { matchOverviewRuler: '#a78bfa', activeMatchColorOverviewRuler: '#facc15', matchBackground: '#7c5cff66', activeMatchBackground: '#facc1588' } };
+    const opts = {
+      caseSensitive: false,
+      decorations: {
+        matchOverviewRuler: '#a78bfa',
+        activeMatchColorOverviewRuler: '#facc15',
+        matchBackground: '#7c5cff66',
+        activeMatchBackground: '#facc1588',
+      },
+    };
     if (back) this.search.findPrevious(q, opts);
     else this.search.findNext(q, opts);
   }
@@ -388,16 +670,32 @@ export class TerminalComponent implements OnDestroy {
     const el = this.host().nativeElement;
     if (!el.offsetWidth || !el.offsetHeight) return;
     this.fit.fit();
+    // fit() only fires onResize when cols/rows changed; the pixel size may
+    // still differ, but that alone is not worth a SIGWINCH.
+  }
+
+  /** Sends window-change to the server (debounced, only on real changes). */
+  private scheduleResize() {
     clearTimeout(this.resizeTimer);
     this.resizeTimer = setTimeout(() => {
-      if (this.shellId && this.term) void this.backend.resizeShell(this.shellId, this.term.cols, this.term.rows).catch(() => undefined);
-    }, 120);
+      const term = this.term;
+      if (!this.shellId || !term || this.exited() !== undefined) return;
+      const size = `${term.cols}x${term.rows}`;
+      if (size === this.sentSize) return;
+      this.sentSize = size;
+      void this.backend
+        .resizeShell(this.shellId, term.cols, term.rows, this.pixelSize())
+        .catch(() => undefined);
+    }, 60);
   }
 
   ngOnDestroy() {
     this.disposed = true;
     this.resizeObs?.disconnect();
+    this.cleanup.forEach((fn) => fn());
+    this.stopRepeat();
     clearTimeout(this.suggestTimer);
+    clearTimeout(this.resizeTimer);
     clearTimeout(this.idleTimer);
     this.session().unregisterSink(this.tabId());
     if (this.shellId) void this.backend.closeShell(this.shellId).catch(() => undefined);

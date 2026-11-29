@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use russh::ChannelMsg;
+use russh::{ChannelMsg, Pty};
 use russh::keys::ssh_key::LineEnding;
 use russh::keys::{Algorithm, PrivateKey};
 use russh_sftp::protocol::FileAttributes;
@@ -60,15 +60,52 @@ struct ShellExit {
     code: Option<u32>,
 }
 
+/// Terminal modes sent with the PTY request. Mirrors what OpenSSH sends for a
+/// modern xterm: DEL as erase (matches xterm.js' Backspace), UTF-8 aware line
+/// editing (IUTF8) and the usual control characters, so readline, vim, htop,
+/// opencode & co. behave exactly like in a desktop terminal.
+const PTY_MODES: &[(Pty, u32)] = &[
+    (Pty::VINTR, 0x03),
+    (Pty::VQUIT, 0x1c),
+    (Pty::VERASE, 0x7f),
+    (Pty::VKILL, 0x15),
+    (Pty::VEOF, 0x04),
+    (Pty::VSTART, 0x11),
+    (Pty::VSTOP, 0x13),
+    (Pty::VSUSP, 0x1a),
+    (Pty::VREPRINT, 0x12),
+    (Pty::VWERASE, 0x17),
+    (Pty::VLNEXT, 0x16),
+    (Pty::ICRNL, 1),
+    (Pty::IXON, 0),
+    (Pty::IUTF8, 1),
+    (Pty::ISIG, 1),
+    (Pty::ICANON, 1),
+    (Pty::IEXTEN, 1),
+    (Pty::ECHO, 1),
+    (Pty::ECHOE, 1),
+    (Pty::ECHOK, 1),
+    (Pty::ECHOCTL, 1),
+    (Pty::ECHOKE, 1),
+    (Pty::OPOST, 1),
+    (Pty::ONLCR, 1),
+    (Pty::CS8, 1),
+    (Pty::TTY_OP_ISPEED, 38400),
+    (Pty::TTY_OP_OSPEED, 38400),
+];
+
 /// Opens an interactive PTY shell. Output is streamed as raw bytes through
 /// `on_data` (an `ArrayBuffer` on the JS side, no JSON encoding overhead).
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn shell_open(
     app: AppHandle,
     state: State<'_, SshState>,
     id: String,
     cols: u32,
     rows: u32,
+    pixel_width: Option<u32>,
+    pixel_height: Option<u32>,
     on_data: Channel<InvokeResponseBody>,
 ) -> SshResult<String> {
     let conn = state.connection(&id)?;
@@ -79,9 +116,9 @@ pub async fn shell_open(
             "xterm-256color",
             cols.max(10),
             rows.max(4),
-            0,
-            0,
-            &[],
+            pixel_width.unwrap_or(0),
+            pixel_height.unwrap_or(0),
+            PTY_MODES,
         )
         .await
         .map_err(err)?;
@@ -113,7 +150,9 @@ pub async fn shell_open(
                     }
                 }
                 ChannelMsg::ExitStatus { exit_status } => code = Some(exit_status),
-                ChannelMsg::Close | ChannelMsg::Eof => break,
+                // EOF usually arrives *before* the exit status; keep reading
+                // until the channel is really closed.
+                ChannelMsg::Close => break,
                 _ => {}
             }
         }
@@ -137,11 +176,19 @@ pub async fn shell_write(
     state: State<'_, SshState>,
     shell_id: String,
     data: String,
+    binary: Option<bool>,
 ) -> SshResult<()> {
     let shell = state.shell(&shell_id)?;
+    // xterm.js emits some legacy mouse reports as "binary" strings where every
+    // char is one raw byte (code points 0..=255) - those must not be UTF-8 encoded.
+    let bytes: Vec<u8> = if binary.unwrap_or(false) {
+        data.chars().map(|c| c as u32 as u8).collect()
+    } else {
+        data.into_bytes()
+    };
     shell
         .writer
-        .data_bytes(data.into_bytes())
+        .data_bytes(bytes)
         .await
         .map_err(err)
 }
@@ -152,11 +199,18 @@ pub async fn shell_resize(
     shell_id: String,
     cols: u32,
     rows: u32,
+    pixel_width: Option<u32>,
+    pixel_height: Option<u32>,
 ) -> SshResult<()> {
     let shell = state.shell(&shell_id)?;
     shell
         .writer
-        .window_change(cols.max(10), rows.max(4), 0, 0)
+        .window_change(
+            cols.max(10),
+            rows.max(4),
+            pixel_width.unwrap_or(0),
+            pixel_height.unwrap_or(0),
+        )
         .await
         .map_err(err)
 }

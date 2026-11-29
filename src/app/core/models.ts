@@ -83,6 +83,8 @@ export interface KnownHost {
 export interface Settings {
   fontSize: number;
   shellIntegration: boolean;
+  /** WebGL renderer for the terminal (much faster for TUIs). */
+  gpuRendering: boolean;
   suggestions: boolean;
   showHidden: boolean;
   followTerminal: boolean;
@@ -93,6 +95,7 @@ export interface Settings {
 export const DEFAULT_SETTINGS: Settings = {
   fontSize: 14,
   shellIntegration: true,
+  gpuRendering: true,
   suggestions: true,
   showHidden: false,
   followTerminal: true,

@@ -36,7 +36,7 @@ const SAMPLE_FILES: Record<string, string> = {
 };
 
 const COMMANDS = [
-  'ls', 'cd', 'pwd', 'cat', 'echo', 'clear', 'mkdir', 'touch', 'rm', 'help', 'whoami', 'uname', 'date', 'tail', 'head',
+  'ls', 'cd', 'pwd', 'keytest', 'cat', 'echo', 'clear', 'mkdir', 'touch', 'rm', 'help', 'whoami', 'uname', 'date', 'tail', 'head',
   'git', 'docker', 'systemctl', 'journalctl', 'nano', 'vim', 'less', 'grep', 'find', 'htop', 'top', 'ssh', 'scp', 'tar',
   'unzip', 'curl', 'wget', 'python3', 'node', 'npm', 'kubectl', 'sudo', 'apt', 'chmod', 'chown', 'cp', 'mv', 'df', 'du',
 ];
@@ -229,6 +229,9 @@ class DemoShell {
   private history: string[] = [];
   private histIdx = 0;
   private escBuf = '';
+  /** `keytest`: a tiny full-screen TUI (alternate screen, mouse, DECCKM) that echoes raw input. */
+  private keytest = false;
+  private keylog: string[] = [];
 
   constructor(
     private backend: DemoBackend,
@@ -255,7 +258,41 @@ class DemoShell {
     }, 200);
   }
 
+  private startKeytest() {
+    this.keytest = true;
+    this.keylog = [];
+    // alt screen, app cursor keys, SGR mouse with button tracking, bracketed paste
+    this.out('\x1b[?1049h\x1b[?1h\x1b[?1002h\x1b[?1006h\x1b[?2004h');
+    this.drawKeytest();
+  }
+
+  private drawKeytest() {
+    const lines = [
+      '\x1b[2J\x1b[H\x1b[48;2;124;92;255m\x1b[38;2;255;255;255m\x1b[1m keytest \x1b[0m  Alternativer Bildschirm · Maus · Truecolor · ✓ 日本語 🚀',
+      '\x1b[2mTasten, Mausklicks, Scrollen und Einfügen werden roh angezeigt. q beendet.\x1b[0m',
+      '',
+      ...this.keylog.slice(-12),
+    ];
+    this.out(lines.join('\r\n'));
+  }
+
+  private keytestInput(data: string) {
+    if (data === 'q') {
+      this.keytest = false;
+      this.out('\x1b[?2004l\x1b[?1006l\x1b[?1002l\x1b[?1l\x1b[?1049l');
+      this.prompt();
+      return;
+    }
+    const shown = JSON.stringify(data).slice(1, -1).replace(/\\u001b/g, 'ESC');
+    this.keylog.push(`\x1b[38;2;250;204;21m${shown}\x1b[0m`);
+    this.drawKeytest();
+  }
+
   input(data: string) {
+    if (this.keytest) {
+      this.keytestInput(data);
+      return;
+    }
     for (const ch of data) {
       if (this.escBuf || ch === '\x1b') {
         this.escBuf += ch;
@@ -343,8 +380,11 @@ class DemoShell {
     const [name, ...args] = cmd.split(/\s+/);
     const files = args.filter((a) => !a.startsWith('-'));
     switch (name) {
+      case 'keytest':
+        this.startKeytest();
+        return;
       case 'help':
-        this.println('Demo-Befehle: ls, cd, pwd, cat, tail, echo, mkdir, touch, rm, whoami, uname, date, clear');
+        this.println('Demo-Befehle: ls, cd, pwd, cat, tail, echo, mkdir, touch, rm, whoami, uname, date, clear, keytest');
         break;
       case 'pwd':
         this.println(this.cwd);

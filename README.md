@@ -8,7 +8,7 @@ Ein moderner, mobile-first SSH-Client: **Terminal, Dateibrowser (SFTP) und Code-
 | --- | --- | --- |
 | Native Kern | **Tauri 2 + Rust** ([`russh`](https://crates.io/crates/russh), [`russh-sftp`](https://crates.io/crates/russh-sftp)) | SSH braucht rohe TCP-Sockets, die es im WebView nicht gibt. Eine einzige SSH-Implementierung für alle Plattformen statt Kotlin + Swift + Electron. |
 | UI | **Angular 22** (Standalone, Signals, zoneless) | Moderne Web-UI, einmal geschrieben, überall gleich. |
-| Terminal | **xterm.js 6** (+ fit, search, web-links, unicode11) | De-facto-Standard (VS Code nutzt es). |
+| Terminal | **xterm.js 6** (+ webgl, fit, search, web-links, unicode11, clipboard) | De-facto-Standard (VS Code nutzt es). |
 | Editor | **CodeMirror 6** + `@codemirror/language-data` | 143 Sprachen, lazy geladen, sehr gut auf Touch-Geräten (besser als Monaco auf Mobile). |
 
 Warum nicht Capacitor? Capacitor wäre für eine Angular-App naheliegend, aber SSH/SFTP müsste dann pro Plattform nativ implementiert werden (sshj auf Android, NMSSH/Citadel auf iOS) und Desktop bräuchte zusätzlich Electron. Tauri 2 deckt Mobile und Desktop mit demselben Rust-Kern ab und die Apps bleiben klein.
@@ -31,8 +31,10 @@ src-tauri/src/
 - Mehrere Shells pro Verbindung (Tabs), mehrere Verbindungen gleichzeitig
 - Vorschläge als Chips über der Tastatur: History (pro Server), Befehle des Servers (`compgen -c`), Unterbefehle (git, docker, systemctl, kubectl, …), Pfade per SFTP
 - Passwörter landen nie in der History (nur Zeilen, die das Terminal auch angezeigt hat)
-- Sondertasten-Leiste für Mobile: Esc, Tab, Ctrl/Alt (sticky), Pfeile, Home/End, PgUp/PgDn, `^C ^D ^Z ^R ^L`, `/ - | ~`
-- Suche im Scrollback, Kopieren/Einfügen, Zoom, klickbare Links, Truecolor, Unicode 11
+- Vollwertiges Terminal für TUIs (vim, htop, tmux, opencode, …): echtes PTY (`xterm-256color`, Terminal-Modes inkl. UTF-8), Resize bei Drehung/Tastatur, alternativer Bildschirm, Maus (Klicks, Wischen = Mausrad), Bracketed Paste, OSC 52 (Kopieren vom Server in die Zwischenablage), GPU-Rendering per WebGL
+- Sondertasten-Leiste für Mobile: Esc, Tab, Ctrl/Alt/Shift (sticky), Pfeile (gedrückt halten = Wiederholung), Home/End, PgUp/PgDn, Del, `Fn` für F1–F12, `^C ^D ^Z ^R ^L`, `/ - | ~`. Kodierung wie xterm, inkl. Application-Cursor-Mode und Modifiern (z. B. Ctrl+→)
+- Vorschläge-Chips verschwinden automatisch, solange eine TUI läuft
+- Suche im Scrollback, Kopieren/Einfügen, Zoom, klickbare Links, Truecolor (`COLORTERM` wird über die Shell-Integration gesetzt), Unicode 11
 - Startbefehl pro Server (z. B. `tmux attach || tmux`)
 
 **Dateibrowser (SFTP), verbunden mit dem Terminal**

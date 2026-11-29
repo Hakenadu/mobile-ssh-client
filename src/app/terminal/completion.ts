@@ -266,6 +266,8 @@ export function parseOsc7(data: string): string | null {
  */
 export function shellIntegrationScript(echoRows: number): string {
   return (
+    // Many sshd configs drop COLORTERM (AcceptEnv); TUIs need it to detect truecolor.
+    ` export COLORTERM="\${COLORTERM:-truecolor}";` +
     ` __mssh_cwd(){ printf '\\033]7;file://%s%s\\033\\\\' "\${HOSTNAME:-$HOST}" "$PWD"; };` +
     ` PROMPT_COMMAND="__mssh_cwd\${PROMPT_COMMAND:+;$PROMPT_COMMAND}"; precmd_functions+=(__mssh_cwd);` +
     ` printf '\\033[%dA\\r\\033[J' ${echoRows}\r`
