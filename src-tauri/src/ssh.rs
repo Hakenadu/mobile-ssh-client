@@ -4,7 +4,8 @@
 //! on Android, iOS, Windows, macOS and Linux. The web UI only talks to this
 //! module through Tauri commands (see `commands.rs`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -108,6 +109,8 @@ impl client::Handler for ClientHandler {
 pub struct Connection {
     pub handle: Handle<ClientHandler>,
     sftp: OnceCell<Arc<SftpSession>>,
+    /// Set once the UI was told that this connection dropped.
+    pub lost_reported: AtomicBool,
 }
 
 impl Connection {
@@ -122,17 +125,100 @@ impl Connection {
             .await
             .cloned()
     }
+
+    pub fn is_closed(&self) -> bool {
+        self.handle.is_closed()
+    }
+}
+
+/// What is needed to restore the UI after the WebView was recreated (Android
+/// destroys the activity in the background) and to reconnect after the
+/// network dropped. Lives as long as the session, independent of `Connection`.
+pub struct SessionInfo {
+    pub request: ConnectRequest,
+    /// Opaque UI data (profile id, display name ...), handed back on restore.
+    pub meta: serde_json::Value,
+    pub home: String,
+    pub host_key: String,
+    pub host_key_algorithm: String,
+}
+
+/// Receives terminal output; returns `false` once the receiver is gone.
+pub type OutputSink = Box<dyn Fn(&[u8]) -> bool + Send>;
+
+/// Size of the per-shell scrollback kept on the native side for re-attaching.
+pub const SHELL_BUFFER_BYTES: usize = 256 * 1024;
+
+#[derive(Default)]
+pub struct ShellOutput {
+    buffer: VecDeque<u8>,
+    sink: Option<OutputSink>,
+    /// `Some(code)` once the remote shell exited.
+    pub exit: Option<Option<u32>>,
+}
+
+impl ShellOutput {
+    /// Keeps the tail of the output and forwards it to the attached UI, if any.
+    pub fn push(&mut self, data: &[u8]) {
+        if data.len() >= SHELL_BUFFER_BYTES {
+            self.buffer.clear();
+            self.buffer.extend(&data[data.len() - SHELL_BUFFER_BYTES..]);
+        } else {
+            let overflow = (self.buffer.len() + data.len()).saturating_sub(SHELL_BUFFER_BYTES);
+            self.buffer.drain(..overflow);
+            self.buffer.extend(data);
+        }
+        if let Some(sink) = &self.sink {
+            if !sink(data) {
+                self.sink = None;
+            }
+        }
+    }
+
+    /// Buffered output for a re-attaching terminal. Starts after the first
+    /// line break when the buffer was truncated, so the replay does not begin
+    /// in the middle of an escape sequence or a UTF-8 character.
+    pub fn snapshot(&self) -> Vec<u8> {
+        let (a, b) = self.buffer.as_slices();
+        let mut out = Vec::with_capacity(self.buffer.len());
+        out.extend_from_slice(a);
+        out.extend_from_slice(b);
+        if self.buffer.len() >= SHELL_BUFFER_BYTES {
+            if let Some(nl) = out.iter().position(|&c| c == b'\n') {
+                out.drain(..=nl);
+            }
+        }
+        out
+    }
+
+    /// Replays the buffer to `sink` and makes it the new receiver (atomically,
+    /// so no output is lost or duplicated in between).
+    pub fn attach(&mut self, sink: OutputSink) {
+        let snapshot = self.snapshot();
+        if snapshot.is_empty() || sink(&snapshot) {
+            self.sink = Some(sink);
+        }
+    }
+
+    pub fn detach(&mut self) {
+        self.sink = None;
+    }
 }
 
 pub struct Shell {
     pub connection_id: String,
     pub writer: ChannelWriteHalf<Msg>,
+    /// Creation order, so restored tabs keep their order.
+    pub seq: u64,
+    pub output: Mutex<ShellOutput>,
 }
 
 #[derive(Default)]
 pub struct SshState {
     pub connections: Mutex<HashMap<String, Arc<Connection>>>,
+    pub sessions: Mutex<HashMap<String, SessionInfo>>,
     pub shells: Mutex<HashMap<String, Arc<Shell>>>,
+    pub shell_seq: AtomicU64,
 }
 
 impl SshState {
@@ -152,6 +238,13 @@ impl SshState {
             .get(id)
             .cloned()
             .ok_or_else(|| "Terminal-Sitzung nicht gefunden".to_string())
+    }
+
+    /// (all sessions, sessions whose connection dropped)
+    pub fn connection_counts(&self) -> (usize, usize) {
+        let conns = self.connections.lock().unwrap();
+        let lost = conns.values().filter(|c| c.is_closed()).count();
+        (conns.len(), lost)
     }
 }
 
@@ -205,6 +298,7 @@ pub async fn connect(req: ConnectRequest) -> SshResult<(Connection, ConnectRespo
     let connection = Connection {
         handle,
         sftp: OnceCell::new(),
+        lost_reported: AtomicBool::new(false),
     };
 
     // Resolve the home directory via SFTP (also warms up the SFTP channel).
@@ -408,6 +502,59 @@ pub fn sh_quote(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn collecting_sink() -> (OutputSink, Arc<Mutex<Vec<u8>>>) {
+        let got = Arc::new(Mutex::new(Vec::new()));
+        let g = got.clone();
+        (
+            Box::new(move |d: &[u8]| {
+                g.lock().unwrap().extend_from_slice(d);
+                true
+            }),
+            got,
+        )
+    }
+
+    #[test]
+    fn shell_output_replays_buffer_on_attach_and_then_streams() {
+        let mut out = ShellOutput::default();
+        out.push(b"hello ");
+        out.push(b"world");
+        let (sink, got) = collecting_sink();
+        out.attach(sink);
+        assert_eq!(&*got.lock().unwrap(), b"hello world");
+        out.push(b"!");
+        assert_eq!(&*got.lock().unwrap(), b"hello world!");
+        // A second UI (recreated WebView) takes over; the first one gets nothing more.
+        let (sink2, got2) = collecting_sink();
+        out.attach(sink2);
+        out.push(b"?");
+        assert_eq!(&*got.lock().unwrap(), b"hello world!");
+        assert_eq!(&*got2.lock().unwrap(), b"hello world!?");
+    }
+
+    #[test]
+    fn shell_output_keeps_only_the_tail_and_starts_at_a_line() {
+        let mut out = ShellOutput::default();
+        out.push(&vec![b'a'; SHELL_BUFFER_BYTES - 3]);
+        out.push(b"\x1b[3");
+        out.push(b"1mline\nrest");
+        let snap = out.snapshot();
+        assert_eq!(snap, b"rest");
+        // One huge chunk.
+        let mut big = vec![b'x'; SHELL_BUFFER_BYTES * 2];
+        big[SHELL_BUFFER_BYTES * 2 - 10] = b'\n';
+        out.push(&big);
+        assert_eq!(out.snapshot().len(), 9);
+    }
+
+    #[test]
+    fn dead_sink_is_dropped() {
+        let mut out = ShellOutput::default();
+        out.attach(Box::new(|_| false));
+        out.push(b"x");
+        assert!(out.sink.is_none());
+    }
 
     /// The exact JSON shapes the Angular UI sends (see `core/models.ts`).
     #[test]

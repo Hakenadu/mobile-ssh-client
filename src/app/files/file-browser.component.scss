@@ -147,17 +147,6 @@
 .perm { font-family: var(--mono); margin-left: 6px; }
 .more { opacity: 0.7; }
 
-.empty {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 8px;
-  padding: 48px 16px;
-  color: var(--text-3);
-  text-align: center;
-  ui-icon { width: 40px; height: 40px; }
-  &.error { color: var(--red); p { color: var(--text-2); } }
-}
 
 .dropzone {
   position: absolute;

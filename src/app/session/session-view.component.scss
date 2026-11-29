@@ -73,6 +73,21 @@
   .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--yellow); }
 }
 
+.conn-lost {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  font-size: 13px;
+  color: var(--yellow);
+  background: rgb(250 204 21 / 10%);
+  border-bottom: 1px solid rgb(250 204 21 / 25%);
+  ui-icon { width: 16px; height: 16px; flex: none; }
+  span { flex: 1; min-width: 0; }
+  .btn { flex: none; }
+}
+
 .stack {
   flex: 1;
   min-height: 0;
@@ -82,18 +97,6 @@
   .hidden { display: none !important; }
 }
 
-.empty {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 12px;
-  color: var(--text-3);
-  padding: 24px;
-  text-align: center;
-  ui-icon { width: 44px; height: 44px; }
-}
 
 .bottom-nav {
   flex: none;

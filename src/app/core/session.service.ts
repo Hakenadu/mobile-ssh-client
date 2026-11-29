@@ -1,12 +1,14 @@
-import { Injectable, computed, inject, signal } from '@angular/core';
+import { Injectable, computed, effect, inject, signal } from '@angular/core';
 import { Backend } from './backend';
-import { AuthConfig, HostKeyError, Profile } from './models';
+import { AuthConfig, HostKeyError, LiveSession, Profile, SessionMeta } from './models';
 import { StoreService } from './store.service';
 import { DialogService } from '../ui/dialog.service';
 
 export interface TerminalTab {
   id: string;
   title: string;
+  /** Running native shell to re-attach to (restored after the WebView was recreated). */
+  shellId?: string;
 }
 
 export interface OpenFile {
@@ -40,6 +42,9 @@ export class Session {
   /** Current working directory reported by the active shell (OSC 7). */
   readonly cwd = signal<string>('');
   readonly connected = signal(true);
+  readonly reconnecting = signal(false);
+  /** Incremented after every successful reconnect: terminals open fresh shells. */
+  readonly generation = signal(0);
   readonly commands = signal<string[]>([]);
   /** Incremented when something may have changed files (command run, file saved). */
   readonly fsTick = signal(0);
@@ -56,19 +61,22 @@ export class Session {
     readonly connId: string,
     readonly home: string,
     readonly hostKey: string,
+    /** Running shells to restore as tabs (instead of opening a new one). */
+    restoreShells: string[] = [],
   ) {
     this.cwd.set(home);
-    this.addTerminal();
+    if (restoreShells.length) restoreShells.forEach((shellId) => this.addTerminal(shellId));
+    else this.addTerminal();
   }
 
   get title() {
     return this.profile.name || `${this.profile.username}@${this.profile.host}`;
   }
 
-  addTerminal() {
+  addTerminal(shellId?: string) {
     const id = crypto.randomUUID();
     this.termCounter++;
-    this.terminals.update((t) => [...t, { id, title: `Shell ${this.termCounter}` }]);
+    this.terminals.update((t) => [...t, { id, title: `Shell ${this.termCounter}`, shellId }]);
     this.activeTab.set('term:' + id);
     this.lastTerminal = id;
     return id;
@@ -144,6 +152,103 @@ export class SessionService {
   readonly active = computed(() => this.sessions().find((s) => s.id === this.activeId()) ?? null);
   readonly connecting = signal<string | null>(null);
 
+  constructor() {
+    this.backend.onConnectionLost((connId) => {
+      const session = this.sessions().find((s) => s.connId === connId);
+      if (!session) return;
+      session.connected.set(false);
+      // In the background the WebView is paused anyway; reconnect on return.
+      if (document.visibilityState === 'visible') void this.autoReconnect(session);
+    });
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState !== 'visible') return;
+      for (const s of this.sessions()) if (!s.connected()) void this.autoReconnect(s);
+    });
+    effect(() => {
+      const keepAwake = this.store.settings().keepAwake;
+      void this.backend.configureKeepAlive(keepAwake).catch(() => undefined);
+    });
+    void this.restore();
+  }
+
+  /**
+   * Android may destroy the activity (and with it this WebView) while the app
+   * is in the background; the foreground service keeps the native side and
+   * its SSH connections alive. A freshly loaded UI picks those sessions up
+   * again, with their running shells and recent terminal output.
+   */
+  private async restore() {
+    let live: LiveSession[];
+    try {
+      live = await this.backend.liveSessions();
+    } catch {
+      return;
+    }
+    if (!live.length) return;
+    await this.store.ready;
+    for (const l of live) {
+      if (this.sessions().some((s) => s.connId === l.id)) continue;
+      const meta = l.meta;
+      const profile: Profile = this.store.profiles().find((p) => p.id === meta?.profileId) ?? {
+        id: meta?.profileId ?? l.id,
+        name: meta?.name ?? '',
+        host: meta?.host ?? '?',
+        port: meta?.port ?? 22,
+        username: meta?.username ?? '',
+        authKind: 'password',
+        color: '',
+      } as Profile;
+      const session = new Session(
+        crypto.randomUUID(),
+        profile,
+        l.id,
+        profile.startDir || l.home,
+        l.hostKey,
+        l.shells.map((s) => s.shellId),
+      );
+      session.connected.set(l.connected);
+      this.sessions.update((s) => [...s, session]);
+      if (!this.activeId()) this.activeId.set(session.id);
+      void this.loadCompletionData(session);
+      if (!l.connected) void this.autoReconnect(session);
+    }
+  }
+
+  private autoReconnect(session: Session) {
+    if (!this.store.settings().autoReconnect) return Promise.resolve(false);
+    return this.reconnect(session, false);
+  }
+
+  /** Reconnects a dropped session in place (tabs, files and scrollback stay). */
+  async reconnect(session: Session, manual = true): Promise<boolean> {
+    if (session.reconnecting() || session.connected()) return session.connected();
+    session.reconnecting.set(true);
+    const delays = manual ? [0] : [0, 2000, 5000];
+    let lastError: unknown;
+    try {
+      for (const delay of delays) {
+        if (delay) await new Promise((r) => setTimeout(r, delay));
+        if (!this.sessions().includes(session)) return false;
+        try {
+          await this.backend.reconnect(session.connId);
+          session.connected.set(true);
+          session.generation.update((g) => g + 1);
+          session.fsTick.update((t) => t + 1);
+          this.dialogs.toast(`${session.title}: Verbindung wiederhergestellt`, 'success');
+          return true;
+        } catch (e) {
+          lastError = e;
+          // A changed host key is never retried or accepted silently.
+          if (e instanceof HostKeyError) break;
+        }
+      }
+      if (manual || lastError instanceof HostKeyError) this.dialogs.error(lastError);
+      return false;
+    } finally {
+      session.reconnecting.set(false);
+    }
+  }
+
   async connect(profile: Profile): Promise<Session | null> {
     if (this.connecting()) return null;
     const auth = await this.resolveAuth(profile);
@@ -154,14 +259,24 @@ export class SessionService {
       for (let attempt = 0; attempt < 2; attempt++) {
         try {
           const known = this.store.knownHost(profile.host, profile.port);
-          const res = await this.backend.connect({
+          const meta: SessionMeta = {
+            profileId: profile.id,
+            name: profile.name,
             host: profile.host,
             port: profile.port,
             username: profile.username,
-            auth,
-            knownHostKey: known?.fingerprint ?? null,
-            acceptHostKey: accept,
-          });
+          };
+          const res = await this.backend.connect(
+            {
+              host: profile.host,
+              port: profile.port,
+              username: profile.username,
+              auth,
+              knownHostKey: known?.fingerprint ?? null,
+              acceptHostKey: accept,
+            },
+            meta,
+          );
           if (!known || known.fingerprint !== res.hostKey) {
             await this.store.trustHost(profile.host, profile.port, res.hostKey, res.hostKeyAlgorithm);
           }

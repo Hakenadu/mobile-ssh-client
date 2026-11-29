@@ -62,10 +62,11 @@
 
 <div class="list" [class.dropping]="dropping()" (dragover)="onDragOver($event)" (dragleave)="dropping.set(false)" (drop)="onDrop($event)">
   @if (error(); as err) {
-    <div class="empty error">
-      <ui-icon name="shield-alert" />
-      <p>{{ err }}</p>
-      <button class="btn small" (click)="home()">Zum Home-Verzeichnis</button>
+    <div class="empty-state error">
+      <span class="es-icon"><ui-icon name="shield-alert" /></span>
+      <p class="es-title">Ordner nicht lesbar</p>
+      <p class="es-hint">{{ err }}</p>
+      <button class="btn soft" (click)="home()"><ui-icon name="home" /> Zum Home-Verzeichnis</button>
     </div>
   } @else {
     @for (e of visible(); track e.path) {
@@ -99,9 +100,9 @@
       </div>
     } @empty {
       @if (!loading()) {
-        <div class="empty">
-          <ui-icon name="folder-open" />
-          <p>{{ filter() ? 'Keine Treffer' : 'Leerer Ordner' }}</p>
+        <div class="empty-state">
+          <span class="es-icon"><ui-icon [name]="filter() ? 'search' : 'folder-open'" /></span>
+          <p class="es-title">{{ filter() ? 'Keine Treffer' : 'Leerer Ordner' }}</p>
         </div>
       }
     }

@@ -85,31 +85,10 @@ jobs:
       - name: Generate Android project
         run: |
           npx tauri android init --ci
-          # Keyboard-aware MainActivity (keeps the terminal above the soft keyboard).
-          target=$(find src-tauri/gen/android/app/src/main -name MainActivity.kt)
-          test -n "$target"
-          cp src-tauri/android-overrides/MainActivity.kt "$target"
+          # Keyboard-aware MainActivity, background keep-alive service + manifest entries.
+          python3 src-tauri/android-overrides/apply.py
           # Fixed release signing key (lets new builds install as updates).
           cat src-tauri/android-overrides/signing.gradle.kts >> src-tauri/gen/android/app/build.gradle.kts
-      - name: Signing key
-        env:
-          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-        run: |
-          ks="$RUNNER_TEMP/release.jks"
-          if [ -n "$KEYSTORE_BASE64" ]; then
-            echo "$KEYSTORE_BASE64" | base64 -d > "$ks"
-          else
-            echo "::warning::Secret ANDROID_KEYSTORE_BASE64 fehlt – APK wird mit einem Wegwerf-Schlüssel signiert und lässt sich nicht als Update installieren."
-            KEYSTORE_PASSWORD=throwaway-ci-key
-            keytool -genkeypair -storetype PKCS12 -keystore "$ks" -alias mobilessh \
-              -keyalg RSA -keysize 2048 -validity 365 -dname "CN=Mobile SSH CI" \
-              -storepass "$KEYSTORE_PASSWORD" -keypass "$KEYSTORE_PASSWORD"
-          fi
-          echo "::add-mask::$KEYSTORE_PASSWORD"
-          echo "ANDROID_KEYSTORE_PATH=$ks" >> "$GITHUB_ENV"
-          echo "ANDROID_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
-      # versionCode = workflow run number, so every build is newer than the last one.
       - name: Build APK (arm64 + x86_64 emulator)
         run: >-
           npx tauri android build --apk --target aarch64 --target x86_64

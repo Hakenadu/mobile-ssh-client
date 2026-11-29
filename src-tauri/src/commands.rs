@@ -1,44 +1,169 @@
 //! Tauri commands exposed to the web UI.
 
-use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
 
-use russh::{ChannelMsg, Pty};
 use russh::keys::ssh_key::LineEnding;
 use russh::keys::{Algorithm, PrivateKey};
+use russh::{ChannelMsg, Pty};
 use russh_sftp::protocol::FileAttributes;
 use serde::Serialize;
 use tauri::ipc::{Channel, InvokeResponseBody, Request, Response};
 use tauri::{AppHandle, Emitter, Manager, State};
 
+use crate::keepalive;
 use crate::ssh::{
-    self, ConnectRequest, ConnectResponse, ExecOutput, FileEntry, Shell, SshResult, SshState, err,
+    self, ConnectRequest, ConnectResponse, ExecOutput, FileEntry, OutputSink, SessionInfo, Shell,
+    ShellOutput, SshResult, SshState, err,
 };
 
 #[tauri::command]
 pub async fn ssh_connect(
+    app: AppHandle,
     state: State<'_, SshState>,
     request: ConnectRequest,
+    meta: Option<serde_json::Value>,
 ) -> SshResult<ConnectResponse> {
-    let (conn, response) = ssh::connect(request).await?;
+    let (conn, response) = ssh::connect(request.clone()).await?;
+    state.sessions.lock().unwrap().insert(
+        response.id.clone(),
+        SessionInfo {
+            request,
+            meta: meta.unwrap_or(serde_json::Value::Null),
+            home: response.home.clone(),
+            host_key: response.host_key.clone(),
+            host_key_algorithm: response.host_key_algorithm.clone(),
+        },
+    );
     state
         .connections
         .lock()
         .unwrap()
         .insert(response.id.clone(), Arc::new(conn));
+    keepalive::refresh(&app);
+    Ok(response)
+}
+
+/// Re-establishes a dropped connection under the same id (the UI keeps its
+/// tabs, open files and terminal scrollback). Only the host key seen on the
+/// first connect is trusted.
+#[tauri::command]
+pub async fn ssh_reconnect(
+    app: AppHandle,
+    state: State<'_, SshState>,
+    id: String,
+) -> SshResult<ConnectResponse> {
+    let mut request = {
+        let sessions = state.sessions.lock().unwrap();
+        let info = sessions
+            .get(&id)
+            .ok_or_else(|| "Verbindung nicht gefunden (getrennt?)".to_string())?;
+        let mut r = info.request.clone();
+        r.known_host_key = Some(info.host_key.clone());
+        r
+    };
+    request.accept_host_key = None;
+    let (conn, mut response) = ssh::connect(request).await?;
+    response.id = id.clone();
+    // The user may have disconnected while we were connecting.
+    if !state.sessions.lock().unwrap().contains_key(&id) {
+        ssh::disconnect(&conn).await;
+        return Err("Verbindung wurde getrennt".into());
+    }
+    let old = state
+        .connections
+        .lock()
+        .unwrap()
+        .insert(id.clone(), Arc::new(conn));
+    state
+        .shells
+        .lock()
+        .unwrap()
+        .retain(|_, shell| shell.connection_id != id);
+    if let Some(old) = old {
+        ssh::disconnect(&old).await;
+    }
+    keepalive::refresh(&app);
     Ok(response)
 }
 
 #[tauri::command]
-pub async fn ssh_disconnect(state: State<'_, SshState>, id: String) -> SshResult<()> {
+pub async fn ssh_disconnect(
+    app: AppHandle,
+    state: State<'_, SshState>,
+    id: String,
+) -> SshResult<()> {
+    state.sessions.lock().unwrap().remove(&id);
     let conn = state.connections.lock().unwrap().remove(&id);
     state
         .shells
         .lock()
         .unwrap()
         .retain(|_, shell| shell.connection_id != id);
+    keepalive::refresh(&app);
     if let Some(conn) = conn {
         ssh::disconnect(&conn).await;
     }
+    Ok(())
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveShell {
+    shell_id: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveSession {
+    id: String,
+    meta: serde_json::Value,
+    home: String,
+    host_key: String,
+    host_key_algorithm: String,
+    connected: bool,
+    shells: Vec<LiveShell>,
+}
+
+/// Sessions held by the native side. A freshly loaded WebView (Android
+/// recreates it after the activity was destroyed in the background) uses this
+/// to restore its tabs and re-attach to the running shells.
+#[tauri::command]
+pub async fn ssh_sessions(state: State<'_, SshState>) -> SshResult<Vec<LiveSession>> {
+    let sessions = state.sessions.lock().unwrap();
+    let conns = state.connections.lock().unwrap();
+    let shells = state.shells.lock().unwrap();
+    let mut out: Vec<LiveSession> = sessions
+        .iter()
+        .map(|(id, info)| {
+            let mut live: Vec<(u64, String)> = shells
+                .iter()
+                .filter(|(_, s)| &s.connection_id == id && s.output.lock().unwrap().exit.is_none())
+                .map(|(sid, s)| (s.seq, sid.clone()))
+                .collect();
+            live.sort();
+            LiveSession {
+                id: id.clone(),
+                meta: info.meta.clone(),
+                home: info.home.clone(),
+                host_key: info.host_key.clone(),
+                host_key_algorithm: info.host_key_algorithm.clone(),
+                connected: conns.get(id).is_some_and(|c| !c.is_closed()),
+                shells: live
+                    .into_iter()
+                    .map(|(_, shell_id)| LiveShell { shell_id })
+                    .collect(),
+            }
+        })
+        .collect();
+    out.sort_by(|a, b| a.id.cmp(&b.id));
+    Ok(out)
+}
+
+/// Settings for the Android background service.
+#[tauri::command]
+pub async fn keepalive_configure(app: AppHandle, keep_awake: bool) -> SshResult<()> {
+    keepalive::set_keep_awake(&app, keep_awake);
     Ok(())
 }
 
@@ -128,26 +253,29 @@ pub async fn shell_open(
 
     let (mut reader, writer) = channel.split();
     let shell_id = uuid::Uuid::new_v4().to_string();
-    state.shells.lock().unwrap().insert(
-        shell_id.clone(),
-        Arc::new(Shell {
-            connection_id: id,
-            writer,
-        }),
-    );
+    let shell = Arc::new(Shell {
+        connection_id: id,
+        writer,
+        seq: state.shell_seq.fetch_add(1, Ordering::Relaxed),
+        output: Mutex::new(ShellOutput::default()),
+    });
+    shell.output.lock().unwrap().attach(channel_sink(on_data));
+    state
+        .shells
+        .lock()
+        .unwrap()
+        .insert(shell_id.clone(), shell.clone());
 
     let sid = shell_id.clone();
     tauri::async_runtime::spawn(async move {
         let mut code = None;
+        // Output is buffered on this side and keeps being read while no UI is
+        // attached (app in the background, WebView recreated), so the
+        // channel never stalls and the terminal can be restored later.
         while let Some(msg) = reader.wait().await {
             match msg {
                 ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. } => {
-                    if on_data
-                        .send(InvokeResponseBody::Raw(data.to_vec()))
-                        .is_err()
-                    {
-                        break;
-                    }
+                    shell.output.lock().unwrap().push(&data);
                 }
                 ChannelMsg::ExitStatus { exit_status } => code = Some(exit_status),
                 // EOF usually arrives *before* the exit status; keep reading
@@ -156,6 +284,7 @@ pub async fn shell_open(
                 _ => {}
             }
         }
+        shell.output.lock().unwrap().exit = Some(code);
         if let Some(state) = app.try_state::<SshState>() {
             state.shells.lock().unwrap().remove(&sid);
         }
@@ -169,6 +298,23 @@ pub async fn shell_open(
     });
 
     Ok(shell_id)
+}
+
+fn channel_sink(on_data: Channel<InvokeResponseBody>) -> OutputSink {
+    Box::new(move |data: &[u8]| on_data.send(InvokeResponseBody::Raw(data.to_vec())).is_ok())
+}
+
+/// Re-attaches a (new) UI to a running shell: replays the buffered output and
+/// streams everything after it through `on_data`.
+#[tauri::command]
+pub async fn shell_attach(
+    state: State<'_, SshState>,
+    shell_id: String,
+    on_data: Channel<InvokeResponseBody>,
+) -> SshResult<()> {
+    let shell = state.shell(&shell_id)?;
+    shell.output.lock().unwrap().attach(channel_sink(on_data));
+    Ok(())
 }
 
 #[tauri::command]
@@ -186,11 +332,7 @@ pub async fn shell_write(
     } else {
         data.into_bytes()
     };
-    shell
-        .writer
-        .data_bytes(bytes)
-        .await
-        .map_err(err)
+    shell.writer.data_bytes(bytes).await.map_err(err)
 }
 
 #[tauri::command]

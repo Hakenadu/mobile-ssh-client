@@ -57,6 +57,11 @@ src-tauri/src/
 - Ed25519-Schlüssel direkt in der App erzeugen, öffentlichen Schlüssel kopieren, vorhandene Schlüssel importieren
 - Keepalive für instabile Mobilfunkverbindungen
 
+**Sitzungen im Hintergrund**
+- Android: Verbindungen bleiben offen, wenn die App minimiert ist (Foreground-Service mit Benachrichtigung „N SSH-Sitzungen aktiv", wie Termux/JuiceSSH). Optional werden CPU und WLAN wach gehalten (Einstellung „Im Hintergrund wach halten"). „Alle trennen & beenden" direkt in der Benachrichtigung
+- Der Rust-Kern puffert die letzten 256 KB jeder Shell. Baut Android die Oberfläche neu auf, stellt die App Sitzungen, Tabs und Terminal-Inhalt wieder her und hängt sich an die laufenden Shells (TUIs wie vim/htop werden neu gezeichnet)
+- Bricht eine Verbindung trotzdem ab (WLAN ↔ Mobilfunk, Funkloch), verbindet die App automatisch neu, sobald sie wieder sichtbar ist: gleiche Tabs, offene Dateien und Scrollback bleiben, die Shells starten neu. Für Sitzungen, die einen Abbruch überleben sollen: Startbefehl `tmux attach || tmux`
+
 **Layout**
 - Phone: Bottom-Navigation (Terminal / Dateien / Editor) plus Split-Ansicht (Terminal oben, Dateien unten)
 - Tablet/Desktop: Dateibrowser als verstellbare Seitenleiste, Terminals und Dateien als Tabs
@@ -72,6 +77,7 @@ npm start                 # UI im Browser mit simuliertem Demo-Server (kein SSH)
 npm run tauri dev         # Desktop-App mit echtem SSH
 
 npx tauri android init    # einmalig
+python3 src-tauri/android-overrides/apply.py  # MainActivity, Hintergrund-Service, Manifest
 npm run tauri android dev # auf Gerät/Emulator
 npx tauri android build --apk
 ```
@@ -101,6 +107,6 @@ Fehlen die Secrets, signiert CI mit einem Wegwerf-Schlüssel (Warnung im Log); s
 
 - Passwörter/Schlüssel im Android Keystore / iOS Keychain statt im privaten App-Speicher
 - Port-Forwarding (lokal/remote), Jump-Hosts, SSH-Agent
-- Hintergrund-Verbindung auf Android (Foreground Service), Mosh
+- Mosh
 - Fortschrittsanzeige und Streaming für sehr große Up-/Downloads
 - PuTTY-`.ppk`-Import

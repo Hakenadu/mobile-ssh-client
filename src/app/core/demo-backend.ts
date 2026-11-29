@@ -1,5 +1,5 @@
 import { Backend, ShellHandlers } from './backend';
-import { ConnectRequest, ConnectResponse, ExecOutput, FileEntry, GeneratedKey } from './models';
+import { ConnectRequest, ConnectResponse, ExecOutput, FileEntry, GeneratedKey, LiveSession } from './models';
 
 /**
  * In-browser simulation of an SSH server. Used when the app runs outside of
@@ -68,6 +68,30 @@ export class DemoBackend extends Backend {
     return { id: crypto.randomUUID(), hostKey: 'SHA256:dEm0+hOsTkEy/AAAAexampleFingerprint0000', hostKeyAlgorithm: 'ssh-ed25519', home: '/home/demo' };
   }
   async disconnect() {}
+  async reconnect(id: string): Promise<ConnectResponse> {
+    await this.delay(null, 700);
+    return { id, hostKey: 'SHA256:dEm0+hOsTkEy/AAAAexampleFingerprint0000', hostKeyAlgorithm: 'ssh-ed25519', home: '/home/demo' };
+  }
+  async liveSessions(): Promise<LiveSession[]> {
+    return [];
+  }
+  private lostHandlers: ((id: string) => void)[] = [];
+  onConnectionLost(cb: (id: string) => void) {
+    this.lostHandlers.push(cb);
+  }
+  /** `netdrop` in the demo shell: simulates the network dropping the connection. */
+  dropConnection(connId: string) {
+    for (const [id, s] of [...this.shells]) {
+      if (s.connId !== connId) continue;
+      this.shells.delete(id);
+      s.kill();
+    }
+    setTimeout(() => this.lostHandlers.forEach((cb) => cb(connId)), 300);
+  }
+  async configureKeepAlive() {}
+  async attachShell(): Promise<void> {
+    throw new Error('Terminal-Sitzung nicht gefunden');
+  }
 
   async exec(_id: string, command: string): Promise<ExecOutput> {
     if (command.includes('compgen') || command.includes('$PATH')) {
@@ -77,9 +101,9 @@ export class DemoBackend extends Backend {
     return { stdout: '', stderr: '', code: 0 };
   }
 
-  async openShell(_id: string, cols: number, _rows: number, handlers: ShellHandlers) {
+  async openShell(connId: string, cols: number, _rows: number, handlers: ShellHandlers) {
     const id = crypto.randomUUID();
-    const shell = new DemoShell(this, handlers, cols);
+    const shell = new DemoShell(this, handlers, cols, connId);
     this.shells.set(id, shell);
     shell.start();
     return id;
@@ -237,9 +261,18 @@ class DemoShell {
     private backend: DemoBackend,
     private handlers: ShellHandlers,
     public cols: number,
+    readonly connId: string,
   ) {}
 
+  private dead = false;
+  /** Connection dropped: no exit status, like a real SSH channel that vanished. */
+  kill() {
+    this.dead = true;
+    this.handlers.onExit(null);
+  }
+
   private out(s: string) {
+    if (this.dead) return;
     this.handlers.onData(enc.encode(s));
   }
 
@@ -382,6 +415,10 @@ class DemoShell {
     switch (name) {
       case 'keytest':
         this.startKeytest();
+        return;
+      case 'netdrop':
+        this.println('Simuliere Verbindungsabbruch …');
+        this.backend.dropConnection(this.connId);
         return;
       case 'help':
         this.println('Demo-Befehle: ls, cd, pwd, cat, tail, echo, mkdir, touch, rm, whoami, uname, date, clear, keytest');

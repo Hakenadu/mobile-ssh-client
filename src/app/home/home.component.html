@@ -61,10 +61,11 @@
             }
           </div>
         } @empty {
-          <div class="empty">
-            <ui-icon name="server" />
-            <p>Noch keine Server gespeichert.</p>
-            <button class="btn" (click)="newProfile()"><ui-icon name="plus" /> Server hinzufügen</button>
+          <div class="empty-state">
+            <span class="es-icon"><ui-icon name="server" /></span>
+            <p class="es-title">Noch keine Server</p>
+            <p class="es-hint">Lege deinen ersten Server an, um dich per SSH zu verbinden.</p>
+            <button class="btn soft" (click)="newProfile()"><ui-icon name="plus" /> Server hinzufügen</button>
           </div>
         }
       </div>
@@ -135,6 +136,14 @@
         <label class="item toggle">
           <span class="info"><strong>GPU-Rendering im Terminal</strong><span class="muted small">WebGL, deutlich flüssiger bei TUIs wie vim, htop, opencode</span></span>
           <input type="checkbox" [checked]="st.gpuRendering" (change)="store.updateSettings({ gpuRendering: $any($event.target).checked })" />
+        </label>
+        <label class="item toggle">
+          <span class="info"><strong>Automatisch neu verbinden</strong><span class="muted small">Wenn das Netz eine Verbindung getrennt hat (WLAN ↔ Mobilfunk, Funkloch)</span></span>
+          <input type="checkbox" [checked]="st.autoReconnect" (change)="store.updateSettings({ autoReconnect: $any($event.target).checked })" />
+        </label>
+        <label class="item toggle">
+          <span class="info"><strong>Im Hintergrund wach halten</strong><span class="muted small">Android: CPU und WLAN bleiben bei offenen Sitzungen aktiv. Zuverlässiger, braucht etwas mehr Akku</span></span>
+          <input type="checkbox" [checked]="st.keepAwake" (change)="store.updateSettings({ keepAwake: $any($event.target).checked })" />
         </label>
         <label class="item toggle">
           <span class="info"><strong>Löschen bestätigen</strong></span>
