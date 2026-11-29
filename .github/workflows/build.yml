@@ -55,6 +55,8 @@ jobs:
     name: Android APK
     runs-on: ubuntu-24.04
     needs: check
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -87,13 +89,49 @@ jobs:
           target=$(find src-tauri/gen/android/app/src/main -name MainActivity.kt)
           test -n "$target"
           cp src-tauri/android-overrides/MainActivity.kt "$target"
+          # Fixed release signing key (lets new builds install as updates).
+          cat src-tauri/android-overrides/signing.gradle.kts >> src-tauri/gen/android/app/build.gradle.kts
+      - name: Signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+          else
+            echo "::warning::Secret ANDROID_KEYSTORE_BASE64 fehlt – APK wird mit einem wechselnden Debug-Schlüssel signiert und lässt sich nicht als Update installieren."
+          fi
+      # versionCode = workflow run number, so every build is newer than the last one.
       - name: Build APK (arm64 + x86_64 emulator)
-        run: npx tauri android build --debug --apk --target aarch64 --target x86_64
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: >-
+          npx tauri android build --apk --target aarch64 --target x86_64
+          --config '{"bundle":{"android":{"versionCode":${{ github.run_number }}}}}'
+      - name: Collect APK
+        run: |
+          apk=$(find src-tauri/gen/android/app/build/outputs/apk -name '*release*.apk' | head -n1)
+          test -n "$apk"
+          echo "Built $apk"
+          mkdir -p dist-apk
+          cp "$apk" dist-apk/mobile-ssh.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: mobile-ssh-android-debug-apk
-          path: src-tauri/gen/android/app/build/outputs/apk/**/*.apk
+          name: mobile-ssh-android-apk
+          path: dist-apk/mobile-ssh.apk
           if-no-files-found: error
+      # Stable download link: .../releases/latest/download/mobile-ssh.apk
+      - name: Publish GitHub release
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="android-build-${{ github.run_number }}"
+          gh release create "$tag" dist-apk/mobile-ssh.apk \
+            --target "${{ github.sha }}" \
+            --title "Android Build ${{ github.run_number }}" \
+            --notes "Automatischer Build von ${{ github.sha }}. Installiert sich als Update über frühere Builds." \
+            --latest
 
   desktop:
     name: Desktop (${{ matrix.os }})
