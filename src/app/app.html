@@ -1,0 +1,27 @@
+@let active = sessions.active();
+
+@if (sessions.sessions().length) {
+  <header class="topbar" [class.hidden-home]="!active">
+    <button class="home" [class.on]="!active" (click)="sessions.activate(null)" title="Server-Übersicht"><ui-icon name="home" /></button>
+    <div class="chips">
+      @for (s of sessions.sessions(); track s.id) {
+        <button class="chip" [class.on]="s.id === active?.id" (click)="sessions.activate(s.id)" [style.--c]="s.profile.color">
+          <span class="dot"></span>{{ s.title }}
+        </button>
+      }
+    </div>
+    @if (active; as s) {
+      <span class="cwd" [title]="s.cwd()"><bdi>{{ shortCwd(s.cwd(), s.home) }}</bdi></span>
+      <button class="close" (click)="sessions.close(s)" title="Trennen"><ui-icon name="logout" /></button>
+    }
+  </header>
+}
+
+<div class="view">
+  <app-home [class.hidden]="!!active" />
+  @for (s of sessions.sessions(); track s.id) {
+    <app-session-view [session]="s" [class.hidden]="s.id !== active?.id" />
+  }
+</div>
+
+<app-dialog-host />

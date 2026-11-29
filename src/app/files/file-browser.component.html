@@ -1,0 +1,116 @@
+<input #upload type="file" multiple hidden (change)="onUpload($event)" />
+
+<header class="bar">
+  <button class="ib" (click)="up()" [disabled]="path() === '/'" title="Übergeordneter Ordner"><ui-icon name="arrow-up-line" /></button>
+  <nav class="crumbs" #crumbBar (click)="$event.stopPropagation()">
+    @for (c of crumbs(); track c.path; let last = $last) {
+      <button class="crumb" [class.last]="last" (click)="last ? pathMenu() : navigate(c.path)">
+        @if (c.path === '/') { <ui-icon name="server" /> } @else { {{ c.name }} }
+      </button>
+      @if (!last) { <ui-icon class="sep" name="chevron-right" /> }
+    }
+  </nav>
+  <button class="ib" [class.on]="follow()" (click)="toggleFollow()" [title]="follow() ? 'Folgt dem Terminal' : 'Unabhängig vom Terminal'">
+    <ui-icon [name]="follow() ? 'link' : 'unlink'" />
+  </button>
+</header>
+
+<div class="tools">
+  <button class="ib" (click)="home()" title="Home"><ui-icon name="home" /></button>
+  <button class="ib" (click)="refresh()" title="Aktualisieren"><ui-icon name="refresh" [class.spin]="loading()" /></button>
+  <button class="ib" [class.on]="showFilter()" (click)="showFilter.set(!showFilter()); filter.set('')" title="Filtern"><ui-icon name="search" /></button>
+  <button class="ib" [class.on]="showHidden()" (click)="toggleHidden()" title="Versteckte Dateien"><ui-icon [name]="showHidden() ? 'eye' : 'eye-off'" /></button>
+  <button class="ib" (click)="cdHere()" title="Terminal hierher wechseln (cd)"><ui-icon name="terminal" /></button>
+  <span class="grow"></span>
+  <div class="sort">
+    <button [class.on]="sort() === 'name'" (click)="setSort('name')">Name</button>
+    <button [class.on]="sort() === 'mtime'" (click)="setSort('mtime')">Datum</button>
+    <button [class.on]="sort() === 'size'" (click)="setSort('size')">Größe</button>
+  </div>
+  <button class="ib accent" (click)="create()" title="Neu / Hochladen"><ui-icon name="plus" /></button>
+</div>
+
+@if (showFilter()) {
+  <div class="filter">
+    <ui-icon name="search" />
+    <input autofocus type="search" placeholder="In diesem Ordner filtern…" [value]="filter()" (input)="filter.set($any($event.target).value)" />
+  </div>
+}
+
+@if (clip(); as c) {
+  <div class="clipbar">
+    <ui-icon [name]="c.mode === 'copy' ? 'copy' : 'cut'" />
+    <span>{{ c.paths.length }} in der Zwischenablage</span>
+    <button class="btn small" (click)="paste()">Hier einfügen</button>
+    <button class="ib" (click)="clip.set(null)"><ui-icon name="x" /></button>
+  </div>
+}
+
+@if (selecting()) {
+  <div class="selbar">
+    <button class="ib" (click)="clearSelection()"><ui-icon name="x" /></button>
+    <span>{{ selected().size }} ausgewählt</span>
+    <span class="grow"></span>
+    <button class="ib" (click)="selectAll()" title="Alle"><ui-icon name="select" /></button>
+    <button class="ib" (click)="selectionAction('insert')" title="Pfade ins Terminal"><ui-icon name="square-terminal" /></button>
+    <button class="ib" (click)="selectionAction('download')" title="Herunterladen"><ui-icon name="download" /></button>
+    <button class="ib" (click)="selectionAction('clip-copy')" title="Kopieren"><ui-icon name="copy" /></button>
+    <button class="ib" (click)="selectionAction('clip-cut')" title="Ausschneiden"><ui-icon name="cut" /></button>
+    <button class="ib danger" (click)="selectionAction('delete')" title="Löschen"><ui-icon name="trash" /></button>
+  </div>
+}
+
+<div class="list" [class.dropping]="dropping()" (dragover)="onDragOver($event)" (dragleave)="dropping.set(false)" (drop)="onDrop($event)">
+  @if (error(); as err) {
+    <div class="empty error">
+      <ui-icon name="shield-alert" />
+      <p>{{ err }}</p>
+      <button class="btn small" (click)="home()">Zum Home-Verzeichnis</button>
+    </div>
+  } @else {
+    @for (e of visible(); track e.path) {
+      @let ic = icon(e);
+      <div
+        class="row"
+        [class.sel]="selected().has(e.path)"
+        [class.hidden-file]="e.name.startsWith('.')"
+        draggable="true"
+        (dragstart)="onDragStart(e, $event)"
+        (pointerdown)="onPointerDown(e, $event)"
+        (pointerup)="cancelLongPress()"
+        (pointerleave)="cancelLongPress()"
+        (pointercancel)="cancelLongPress()"
+        (click)="onClick(e, $event)"
+        (contextmenu)="onContextMenu(e, $event)"
+      >
+        @if (selecting()) {
+          <span class="check" [class.on]="selected().has(e.path)"><ui-icon name="check" /></span>
+        }
+        <span class="fi" [style.color]="ic.color"><ui-icon [name]="ic.icon" /></span>
+        <span class="meta">
+          <span class="name">{{ e.name }}@if (e.kind === 'symlink') { <em> → link</em> }</span>
+          <span class="sub">
+            @if (isDir(e)) { Ordner } @else { {{ size(e.size) }} }
+            · {{ date(e.mtime) }}
+            @if (!compact()) { <span class="perm">{{ perms(e.permissions, e.kind) }}</span> }
+          </span>
+        </span>
+        <button class="ib more" (click)="$event.stopPropagation(); showActions(e)" (pointerdown)="$event.stopPropagation()" title="Aktionen"><ui-icon name="more" /></button>
+      </div>
+    } @empty {
+      @if (!loading()) {
+        <div class="empty">
+          <ui-icon name="folder-open" />
+          <p>{{ filter() ? 'Keine Treffer' : 'Leerer Ordner' }}</p>
+        </div>
+      }
+    }
+  }
+  @if (dropping()) {
+    <div class="dropzone"><ui-icon name="upload" /> Zum Hochladen loslassen</div>
+  }
+</div>
+
+@if (busy(); as b) {
+  <div class="busy"><ui-icon name="loader" class="spin" /> {{ b }}</div>
+}

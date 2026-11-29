@@ -1,0 +1,50 @@
+<div class="toolbar">
+  <button class="tb" (click)="toggleSearch()" [class.on]="searching()" title="Suchen"><ui-icon name="search" /></button>
+  <button class="tb" (click)="copySelection()" title="Markierung kopieren"><ui-icon name="copy" /></button>
+  <button class="tb" (click)="paste()" title="Einfügen"><ui-icon name="paste" /></button>
+  <button class="tb" (click)="zoom(-1)" title="Schrift kleiner"><ui-icon name="minus" /></button>
+  <button class="tb" (click)="zoom(1)" title="Schrift größer"><ui-icon name="plus" /></button>
+  <button class="tb" (click)="showKeys.set(!showKeys())" [class.on]="showKeys()" title="Sondertasten"><ui-icon name="keyboard" /></button>
+  @if (searching()) {
+    <div class="search">
+      <input #searchInput type="search" placeholder="Im Terminal suchen…" (keydown.enter)="doSearch(searchInput.value, $any($event).shiftKey)" (input)="doSearch(searchInput.value)" />
+      <button class="tb" (click)="doSearch(searchInput.value, true)"><ui-icon name="arrow-up" /></button>
+      <button class="tb" (click)="doSearch(searchInput.value)"><ui-icon name="arrow-down" /></button>
+    </div>
+  }
+</div>
+
+<div class="xterm-host" #host (dragover)="onDragOver($event)" (drop)="onDrop($event)"></div>
+
+@if (suggestions().length) {
+  <div class="suggestions" role="listbox" aria-label="Vorschläge">
+    @for (s of suggestions(); track s.kind + s.label) {
+      <button class="chip" [class]="'chip k-' + s.kind" (pointerdown)="$event.preventDefault()" (click)="applySuggestion(s)">
+        @switch (s.kind) {
+          @case ('history') { <ui-icon name="history" /> }
+          @case ('dir') { <ui-icon name="folder" /> }
+          @case ('file') { <ui-icon name="file" /> }
+          @case ('command') { <ui-icon name="terminal" /> }
+          @default { <ui-icon name="zap" /> }
+        }
+        <span>{{ s.label }}</span>
+      </button>
+    }
+  </div>
+}
+
+@if (showKeys()) {
+  <div class="keys">
+    @for (k of keys; track $index) {
+      <button
+        class="key"
+        [class.on]="(k.mod === 'ctrl' && ctrl()) || (k.mod === 'alt' && alt())"
+        [attr.title]="k.title ?? k.label"
+        (pointerdown)="$event.preventDefault()"
+        (click)="pressKey(k)"
+      >
+        @if (k.icon) { <ui-icon [name]="k.icon" /> } @else { {{ k.label }} }
+      </button>
+    }
+  </div>
+}
