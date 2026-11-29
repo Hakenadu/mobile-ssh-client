@@ -8,6 +8,8 @@ import {
   FileEntry,
   GeneratedKey,
   HostKeyError,
+  LiveSession,
+  SessionMeta,
 } from './models';
 
 function toBytes(data: unknown): Uint8Array {
@@ -47,8 +49,20 @@ export class TauriBackend extends Backend {
     });
   }
 
-  connect(request: ConnectRequest) {
-    return call<ConnectResponse>('ssh_connect', { request });
+  connect(request: ConnectRequest, meta?: SessionMeta) {
+    return call<ConnectResponse>('ssh_connect', { request, meta: meta ?? null });
+  }
+  reconnect(id: string) {
+    return call<ConnectResponse>('ssh_reconnect', { id });
+  }
+  liveSessions() {
+    return call<LiveSession[]>('ssh_sessions');
+  }
+  onConnectionLost(cb: (id: string) => void) {
+    void listen<string>('connection-lost', (ev) => cb(ev.payload));
+  }
+  configureKeepAlive(keepAwake: boolean) {
+    return call<void>('keepalive_configure', { keepAwake });
   }
   disconnect(id: string) {
     return call<void>('ssh_disconnect', { id });
@@ -70,6 +84,17 @@ export class TauriBackend extends Backend {
     });
     this.exitHandlers.set(shellId, handlers.onExit);
     return shellId;
+  }
+  async attachShell(shellId: string, handlers: ShellHandlers) {
+    const onData = new Channel<unknown>();
+    onData.onmessage = (msg) => handlers.onData(toBytes(msg));
+    this.exitHandlers.set(shellId, handlers.onExit);
+    try {
+      await call<void>('shell_attach', { shellId, onData });
+    } catch (e) {
+      this.exitHandlers.delete(shellId);
+      throw e;
+    }
   }
   writeShell(shellId: string, data: string, binary = false) {
     return call<void>('shell_write', { shellId, data, binary });

@@ -11,6 +11,28 @@ export interface ConnectRequest {
   knownHostKey?: string | null;
 }
 
+/** Stored with a connection on the native side, handed back on restore. */
+export interface SessionMeta {
+  profileId: string;
+  name: string;
+  host: string;
+  port: number;
+  username: string;
+}
+
+/** A session that is still held by the native side (see `ssh_sessions`). */
+export interface LiveSession {
+  id: string;
+  meta: SessionMeta | null;
+  home: string;
+  hostKey: string;
+  hostKeyAlgorithm: string;
+  /** false: the connection dropped and waits for a reconnect. */
+  connected: boolean;
+  /** Shells that are still running, oldest first. */
+  shells: { shellId: string }[];
+}
+
 export interface ConnectResponse {
   id: string;
   hostKey: string;
@@ -90,6 +112,10 @@ export interface Settings {
   followTerminal: boolean;
   editorWrap: boolean;
   confirmDelete: boolean;
+  /** Reconnect automatically when the network dropped a connection. */
+  autoReconnect: boolean;
+  /** Android: keep CPU and Wi-Fi awake while sessions are open (more reliable, uses more battery). */
+  keepAwake: boolean;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -101,6 +127,8 @@ export const DEFAULT_SETTINGS: Settings = {
   followTerminal: true,
   editorWrap: false,
   confirmDelete: true,
+  autoReconnect: true,
+  keepAwake: true,
 };
 
 export class HostKeyError extends Error {
