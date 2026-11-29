@@ -61,10 +61,11 @@
             }
           </div>
         } @empty {
-          <div class="empty">
-            <ui-icon name="server" />
-            <p>Noch keine Server gespeichert.</p>
-            <button class="btn" (click)="newProfile()"><ui-icon name="plus" /> Server hinzufügen</button>
+          <div class="empty-state">
+            <span class="es-icon"><ui-icon name="server" /></span>
+            <p class="es-title">Noch keine Server</p>
+            <p class="es-hint">Lege deinen ersten Server an, um dich per SSH zu verbinden.</p>
+            <button class="btn soft" (click)="newProfile()"><ui-icon name="plus" /> Server hinzufügen</button>
           </div>
         }
       </div>
