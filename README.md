@@ -95,7 +95,7 @@ Jeder Build bekommt als `versionCode` die Workflow-Laufnummer und wird mit einem
 - `ANDROID_KEYSTORE_BASE64`: der Keystore (PKCS12, Alias `mobilessh`) als Base64
 - `ANDROID_KEYSTORE_PASSWORD`: Passwort von Keystore und Schlüssel
 
-Fehlen die Secrets, signiert CI mit einem wechselnden Debug-Schlüssel (Warnung im Log); solche APKs lassen sich nicht als Update installieren. Den Keystore gut aufbewahren: geht er verloren, muss die App einmal neu installiert werden.
+Fehlen die Secrets, signiert CI mit einem Wegwerf-Schlüssel (Warnung im Log); solche APKs lassen sich nicht als Update installieren. Den Keystore gut aufbewahren: geht er verloren, muss die App einmal neu installiert werden.
 
 ## Nächste Schritte
 
