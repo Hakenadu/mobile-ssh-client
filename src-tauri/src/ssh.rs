@@ -24,7 +24,13 @@ pub fn err<E: std::fmt::Display>(e: E) -> String {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase", tag = "kind")]
+// `rename_all` only renames the variant tags; the fields inside the
+// variants (e.g. `privateKey`) need `rename_all_fields` as well.
+#[serde(
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    tag = "kind"
+)]
 pub enum AuthMethod {
     Password {
         password: String,
@@ -397,4 +403,50 @@ pub async fn list_dir(sftp: &SftpSession, path: &str) -> SshResult<Vec<FileEntry
 /// POSIX shell quoting for paths we hand to `exec`.
 pub fn sh_quote(s: &str) -> String {
     shell_escape::unix::escape(s.into()).into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The exact JSON shapes the Angular UI sends (see `core/models.ts`).
+    #[test]
+    fn deserializes_connect_requests_from_the_ui() {
+        let key: ConnectRequest = serde_json::from_str(
+            r#"{"host":"h","port":22,"username":"u",
+                "auth":{"kind":"key","privateKey":"PRIV","passphrase":"pw"},
+                "knownHostKey":null,"acceptHostKey":"SHA256:x"}"#,
+        )
+        .unwrap();
+        match key.auth {
+            AuthMethod::Key {
+                private_key,
+                passphrase,
+            } => {
+                assert_eq!(private_key, "PRIV");
+                assert_eq!(passphrase.as_deref(), Some("pw"));
+            }
+            other => panic!("expected key auth, got {other:?}"),
+        }
+        assert_eq!(key.accept_host_key.as_deref(), Some("SHA256:x"));
+
+        // Passphrase omitted (key without passphrase).
+        let key: ConnectRequest = serde_json::from_str(
+            r#"{"host":"h","port":22,"username":"u","auth":{"kind":"key","privateKey":"PRIV"}}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            key.auth,
+            AuthMethod::Key {
+                passphrase: None,
+                ..
+            }
+        ));
+
+        let pw: ConnectRequest = serde_json::from_str(
+            r#"{"host":"h","port":2222,"username":"u","auth":{"kind":"password","password":"s"}}"#,
+        )
+        .unwrap();
+        assert!(matches!(pw.auth, AuthMethod::Password { ref password } if password == "s"));
+    }
 }
