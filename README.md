@@ -1,1 +1,95 @@
-# mobile-ssh-client
+# Mobile SSH
+
+Ein moderner, mobile-first SSH-Client: **Terminal, Dateibrowser (SFTP) und Code-Editor in einer App**. Läuft auf Android (zuerst), iOS, Windows, macOS und Linux. Ziel: PuTTY + WinSCP ersetzen.
+
+## Architektur
+
+| Schicht | Technik | Warum |
+| --- | --- | --- |
+| Native Kern | **Tauri 2 + Rust** ([`russh`](https://crates.io/crates/russh), [`russh-sftp`](https://crates.io/crates/russh-sftp)) | SSH braucht rohe TCP-Sockets, die es im WebView nicht gibt. Eine einzige SSH-Implementierung für alle Plattformen statt Kotlin + Swift + Electron. |
+| UI | **Angular 22** (Standalone, Signals, zoneless) | Moderne Web-UI, einmal geschrieben, überall gleich. |
+| Terminal | **xterm.js 6** (+ fit, search, web-links, unicode11) | De-facto-Standard (VS Code nutzt es). |
+| Editor | **CodeMirror 6** + `@codemirror/language-data` | 143 Sprachen, lazy geladen, sehr gut auf Touch-Geräten (besser als Monaco auf Mobile). |
+
+Warum nicht Capacitor? Capacitor wäre für eine Angular-App naheliegend, aber SSH/SFTP müsste dann pro Plattform nativ implementiert werden (sshj auf Android, NMSSH/Citadel auf iOS) und Desktop bräuchte zusätzlich Electron. Tauri 2 deckt Mobile und Desktop mit demselben Rust-Kern ab und die Apps bleiben klein.
+
+```
+src/app/                 Angular UI
+  core/                  Backend-Abstraktion (Tauri bzw. Browser-Demo), Sessions, Speicher
+  terminal/              xterm.js, Sondertasten, Autovervollständigung, Shell-Integration
+  files/                 SFTP-Dateibrowser
+  editor/                CodeMirror 6 + Spracherkennung
+  home/                  Server, Schlüssel, bekannte Hosts, Einstellungen
+src-tauri/src/
+  ssh.rs                 Verbindung, Auth, Host-Key-Prüfung, exec, SFTP-Helfer
+  commands.rs            Tauri-Commands (Shell-Streaming, SFTP, Keys, Speicher)
+```
+
+## Features
+
+**Terminal**
+- Mehrere Shells pro Verbindung (Tabs), mehrere Verbindungen gleichzeitig
+- Vorschläge als Chips über der Tastatur: History (pro Server), Befehle des Servers (`compgen -c`), Unterbefehle (git, docker, systemctl, kubectl, …), Pfade per SFTP
+- Passwörter landen nie in der History (nur Zeilen, die das Terminal auch angezeigt hat)
+- Sondertasten-Leiste für Mobile: Esc, Tab, Ctrl/Alt (sticky), Pfeile, Home/End, PgUp/PgDn, `^C ^D ^Z ^R ^L`, `/ - | ~`
+- Suche im Scrollback, Kopieren/Einfügen, Zoom, klickbare Links, Truecolor, Unicode 11
+- Startbefehl pro Server (z. B. `tmux attach || tmux`)
+
+**Dateibrowser (SFTP), verbunden mit dem Terminal**
+- Folgt automatisch dem Arbeitsverzeichnis der Shell (bash/zsh-Integration via OSC 7, unsichtbar injiziert)
+- „cd hierher", Pfad(e) ins Terminal einfügen, Skript ausführen, `tail -f` für Logs, `less`, Archive entpacken, `df`/`du`
+- Desktop: Dateien aus dem Browser ins Terminal ziehen fügt den Pfad ein; Dateien vom Rechner hineinziehen lädt hoch
+- Hochladen, Herunterladen, Neu (Datei/Ordner), Umbenennen, Kopieren/Ausschneiden/Einfügen, Rechte (chmod), Löschen (rekursiv)
+- Mehrfachauswahl (Long-Press), Filter, Sortierung, versteckte Dateien, Breadcrumbs
+- Aktualisiert sich nach Befehlen im Terminal von selbst
+
+**Editor**
+- Syntax-Highlighting für 143 Sprachen inkl. Server-Configs (nginx, systemd, `.env`, `.bashrc`, sshd_config, Dockerfile, YAML, TOML, …) und Shebang-Erkennung
+- Suchen & Ersetzen, Undo/Redo-Buttons, Zeilenumbruch, Falten, Klammer-Matching, Mehrfachcursor, `Strg+S`
+- Mehrere Dateien als Tabs, Änderungsmarker, Warnung bei ungespeicherten Änderungen
+- Bildvorschau, Binärdatei-Erkennung
+
+**Sicherheit & Verwaltung**
+- Host-Key-Prüfung (SHA256-Fingerprint, Trust-on-first-use, laute Warnung bei geändertem Schlüssel)
+- Passwort- und Keyboard-Interactive-Login, Public-Key-Login (Ed25519, ECDSA, RSA mit SHA-2)
+- Ed25519-Schlüssel direkt in der App erzeugen, öffentlichen Schlüssel kopieren, vorhandene Schlüssel importieren
+- Keepalive für instabile Mobilfunkverbindungen
+
+**Layout**
+- Phone: Bottom-Navigation (Terminal / Dateien / Editor) plus Split-Ansicht (Terminal oben, Dateien unten)
+- Tablet/Desktop: Dateibrowser als verstellbare Seitenleiste, Terminals und Dateien als Tabs
+
+## Entwickeln
+
+Voraussetzungen: Node 22, Rust (stable), für Linux-Desktop `libwebkit2gtk-4.1-dev`. Für Android zusätzlich Android SDK + NDK ([Tauri-Anleitung](https://v2.tauri.app/start/prerequisites/#android)).
+
+```bash
+npm install
+
+npm start                 # UI im Browser mit simuliertem Demo-Server (kein SSH)
+npm run tauri dev         # Desktop-App mit echtem SSH
+
+npx tauri android init    # einmalig
+npm run tauri android dev # auf Gerät/Emulator
+npx tauri android build --apk
+```
+
+Tests:
+
+```bash
+cd src-tauri
+cargo test                                   # Unit-Tests
+MSSH_TEST_HOST=127.0.0.1 MSSH_TEST_PORT=22 \
+MSSH_TEST_USER=me MSSH_TEST_PASSWORD=… \
+cargo test --test live_server                # gegen einen echten SSH-Server
+```
+
+Die GitHub-Action `Build` baut bei jedem PR die Web-UI, führt die Rust-Tests gegen einen echten `sshd` aus und erzeugt eine **Android-Debug-APK** als Artefakt. Auf `main` werden zusätzlich Desktop-Installer für Windows, macOS und Linux gebaut.
+
+## Nächste Schritte
+
+- Passwörter/Schlüssel im Android Keystore / iOS Keychain statt im privaten App-Speicher
+- Port-Forwarding (lokal/remote), Jump-Hosts, SSH-Agent
+- Hintergrund-Verbindung auf Android (Foreground Service), Mosh
+- Fortschrittsanzeige und Streaming für sehr große Up-/Downloads
+- PuTTY-`.ppk`-Import

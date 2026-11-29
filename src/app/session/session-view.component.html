@@ -1,0 +1,96 @@
+@let s = session();
+@let wide = layout.wide();
+@let pane = s.mobilePane();
+
+<div
+  class="workspace"
+  [class.wide]="wide"
+  [class.narrow]="!wide"
+  [class.split]="!wide && split() && pane === 'terminal'"
+  [attr.data-pane]="pane"
+  [style.--sidebar-w.px]="sidebarWidth()"
+>
+  <aside class="files-pane">
+    <app-file-browser [session]="s" [compact]="!wide" />
+  </aside>
+  @if (wide) {
+    <div class="resizer" (pointerdown)="startResize($event)"></div>
+  }
+
+  <section class="main-pane">
+    @if (wide || pane !== 'files') {
+      <nav class="tabs">
+        @if (wide || pane === 'terminal') {
+          @for (t of s.terminals(); track t.id) {
+            <button class="tab" [class.on]="s.activeTab() === 'term:' + t.id" (click)="activateTab('term:' + t.id)">
+              <ui-icon name="terminal" /> <span>{{ t.title }}</span>
+              <span class="x" (click)="closeTerminal(t.id, $event)"><ui-icon name="x" /></span>
+            </button>
+          }
+          <button class="tab add" (click)="newTerminal()" title="Neue Shell"><ui-icon name="plus" /></button>
+        }
+        @if (wide || pane === 'editor') {
+          @for (f of s.files(); track f.id) {
+            <button class="tab" [class.on]="s.activeTab() === 'file:' + f.id" (click)="activateTab('file:' + f.id)" [title]="f.path">
+              @if (f.text !== f.original) { <span class="dot"></span> } @else { <ui-icon name="file-code" /> }
+              <span>{{ f.name }}</span>
+              <span class="x" (click)="closeFile(f.id, $event)"><ui-icon name="x" /></span>
+            </button>
+          }
+        }
+      </nav>
+    }
+
+    <div class="stack">
+      @for (t of s.terminals(); track t.id) {
+        <app-terminal
+          [session]="s"
+          [tabId]="t.id"
+          [active]="!showEditor() && activeTerminal() === t.id && (wide || pane === 'terminal')"
+          [class.hidden]="showEditor() || activeTerminal() !== t.id"
+        />
+      } @empty {
+        @if (!showEditor()) {
+          <div class="empty">
+            <ui-icon name="square-terminal" />
+            <p>Keine Shell geöffnet</p>
+            <button class="btn" (click)="newTerminal()"><ui-icon name="plus" /> Neue Shell</button>
+          </div>
+        }
+      }
+      @if (showEditor()) {
+        @if (wide ? activeFile() : paneFile(); as f) {
+          <app-editor [session]="s" [file]="f" />
+        }
+      }
+      @if (!wide && pane === 'editor' && !paneFile()) {
+        <div class="empty">
+          <ui-icon name="file-code" />
+          <p>Keine Datei geöffnet. Tippe im Dateibrowser auf eine Datei.</p>
+          <button class="btn" (click)="setPane('files')"><ui-icon name="folder" /> Zu den Dateien</button>
+        </div>
+      }
+    </div>
+  </section>
+</div>
+
+@if (!wide) {
+  <nav class="bottom-nav">
+    <button [class.on]="pane === 'terminal'" (click)="setPane('terminal')">
+      <ui-icon name="terminal" /><span>Terminal</span>
+    </button>
+    <button [class.on]="pane === 'files'" (click)="setPane('files')">
+      <ui-icon name="folder" /><span>Dateien</span>
+    </button>
+    <button [class.on]="pane === 'editor'" (click)="setPane('editor')">
+      <ui-icon name="file-code" /><span>Editor</span>
+      @if (s.files().length) { <em class="badge" [class.warn]="s.dirtyCount() > 0">{{ s.files().length }}</em> }
+    </button>
+    <button [class.on]="split()" (click)="split.set(!split()); setPane('terminal')">
+      <ui-icon name="split" /><span>Split</span>
+    </button>
+    <button (click)="menu()">
+      <ui-icon name="more" /><span>Mehr</span>
+    </button>
+  </nav>
+}

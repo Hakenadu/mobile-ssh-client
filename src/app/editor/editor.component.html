@@ -1,0 +1,41 @@
+<header class="bar">
+  <div class="title">
+    <span class="name">
+      @if (dirty()) { <span class="dot" title="Ungespeichert"></span> }
+      {{ file().name }}
+    </span>
+    <span class="path"><bdi>{{ file().path }}</bdi></span>
+  </div>
+  @if (file().kind !== 'image') {
+    <button class="ib" (click)="undo()" title="Rückgängig"><ui-icon name="undo" /></button>
+    <button class="ib" (click)="redo()" title="Wiederholen"><ui-icon name="redo" /></button>
+    <button class="ib" (click)="toggleSearch()" title="Suchen & Ersetzen"><ui-icon name="search" /></button>
+    <button class="ib" [class.on]="wrap()" (click)="toggleWrap()" title="Zeilenumbruch"><ui-icon name="wrap" /></button>
+    <button class="ib save" [class.ready]="dirty()" [disabled]="file().readOnly" (click)="save()" title="Speichern (Strg+S)"><ui-icon name="save" /></button>
+  }
+  <button class="ib" (click)="close()" title="Schließen"><ui-icon name="x" /></button>
+</header>
+
+<div class="body">
+  @if (file().kind === 'image') {
+    <div class="image"><img [src]="file().imageUrl" [alt]="file().name" /></div>
+  }
+  <div class="cm-host" #host [hidden]="file().kind === 'image'"></div>
+</div>
+
+<footer class="status">
+  @if (file().kind !== 'image') {
+    <select [value]="language()" (change)="setLanguage($any($event.target).value)" aria-label="Sprache">
+      <option value="Plain Text">Plain Text</option>
+      @for (l of languages; track l.name) {
+        <option [value]="l.name" [selected]="l.name === language()">{{ l.name }}</option>
+      }
+    </select>
+    <span>Zeile {{ cursor() }}</span>
+  }
+  <span>{{ sizeLabel() }}</span>
+  @if (file().readOnly) { <span class="ro"><ui-icon name="lock" /> schreibgeschützt</span> }
+  <span class="grow"></span>
+  <button class="link" (click)="insertPath()" title="Pfad ins Terminal"><ui-icon name="square-terminal" /></button>
+  <button class="link" (click)="reload()" title="Neu laden"><ui-icon name="refresh" /></button>
+</footer>

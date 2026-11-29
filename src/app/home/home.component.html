@@ -1,0 +1,222 @@
+<header class="hero">
+  <div class="brand">
+    <span class="logo"><ui-icon name="terminal" /></span>
+    <div>
+      <h1>Mobile SSH</h1>
+      <p>Terminal · Dateien · Editor</p>
+    </div>
+  </div>
+  @if (backend.isDemo) {
+    <span class="demo-badge" title="Läuft im Browser ohne native Shell. In der App werden echte Server verbunden.">Demo-Modus</span>
+  }
+</header>
+
+<nav class="seg">
+  <button [class.on]="tab() === 'hosts'" (click)="tab.set('hosts')"><ui-icon name="server" /> Server</button>
+  <button [class.on]="tab() === 'keys'" (click)="tab.set('keys')"><ui-icon name="key-round" /> Schlüssel</button>
+  <button [class.on]="tab() === 'known'" (click)="tab.set('known')"><ui-icon name="shield" /> Hosts</button>
+  <button [class.on]="tab() === 'settings'" (click)="tab.set('settings')"><ui-icon name="settings" /></button>
+</nav>
+
+<main class="content">
+  @switch (tab()) {
+    @case ('hosts') {
+      @if (sessions.sessions().length) {
+        <h2>Aktive Sitzungen</h2>
+        <div class="active-list">
+          @for (s of sessions.sessions(); track s.id) {
+            <button class="active-card" (click)="sessions.activate(s.id)">
+              <span class="pulse"></span>
+              <span class="grow">{{ s.title }}</span>
+              <span class="muted">{{ s.terminals().length }} Shell(s)</span>
+              <ui-icon name="chevron-right" />
+            </button>
+          }
+        </div>
+      }
+
+      @if (store.profiles().length > 4) {
+        <div class="search">
+          <ui-icon name="search" />
+          <input type="search" placeholder="Server suchen…" [value]="query()" (input)="query.set($any($event.target).value)" />
+        </div>
+      }
+
+      <h2>Gespeicherte Server</h2>
+      <div class="cards">
+        @for (p of profiles(); track p.id) {
+          <div class="card" role="button" tabindex="0" (click)="connect(p)" (keydown.enter)="connect(p)" [style.--c]="p.color">
+            <span class="avatar">{{ initials(p) }}</span>
+            <span class="info">
+              <strong>{{ p.name }}</strong>
+              <span class="mono">{{ p.username }}&#64;{{ p.host }}{{ p.port !== 22 ? ':' + p.port : '' }}</span>
+              <span class="muted small">
+                <ui-icon [name]="p.authKind === 'key' ? 'key' : 'lock'" /> {{ lastUsed(p) }}
+              </span>
+            </span>
+            @if (sessions.connecting() === p.id) {
+              <ui-icon name="loader" class="spin conn" />
+            } @else {
+              <button class="ib" (click)="profileMenu(p, $event)" title="Optionen"><ui-icon name="more" /></button>
+            }
+          </div>
+        } @empty {
+          <div class="empty">
+            <ui-icon name="server" />
+            <p>Noch keine Server gespeichert.</p>
+            <button class="btn" (click)="newProfile()"><ui-icon name="plus" /> Server hinzufügen</button>
+          </div>
+        }
+      </div>
+      <button class="fab" (click)="newProfile()" title="Server hinzufügen"><ui-icon name="plus" /></button>
+    }
+
+    @case ('keys') {
+      <h2>SSH-Schlüssel</h2>
+      <div class="row-actions">
+        <button class="btn" (click)="generateKey()"><ui-icon name="zap" /> Ed25519 erzeugen</button>
+        <button class="btn ghost" (click)="importKey()"><ui-icon name="download" /> Importieren</button>
+      </div>
+      <div class="list">
+        @for (k of store.keys(); track k.id) {
+          <div class="item">
+            <span class="icon-box"><ui-icon name="key-round" /></span>
+            <span class="info">
+              <strong>{{ k.name }}</strong>
+              <span class="mono small ellipsis">{{ k.publicKey }}</span>
+            </span>
+            <button class="ib" (click)="showPublicKey(k)" title="Öffentlichen Schlüssel"><ui-icon name="copy" /></button>
+            <button class="ib danger" (click)="deleteKey(k)" title="Löschen"><ui-icon name="trash" /></button>
+          </div>
+        } @empty {
+          <p class="muted pad">Keine Schlüssel. Erzeuge einen neuen Ed25519-Schlüssel oder importiere einen vorhandenen.</p>
+        }
+      </div>
+    }
+
+    @case ('known') {
+      <h2>Bekannte Hosts</h2>
+      <p class="muted pad">Fingerabdrücke der Server, denen du vertraust. Ändert sich ein Schlüssel, warnt die App vor einem möglichen Angriff.</p>
+      <div class="list">
+        @for (h of store.knownHosts(); track h.id) {
+          <div class="item">
+            <span class="icon-box"><ui-icon name="shield" /></span>
+            <span class="info">
+              <strong>{{ h.id }}</strong>
+              <span class="mono small ellipsis">{{ h.algorithm }} {{ h.fingerprint }}</span>
+              <span class="muted small">seit {{ date(h.added) }}</span>
+            </span>
+            <button class="ib danger" (click)="forgetHost(h.id)" title="Vergessen"><ui-icon name="trash" /></button>
+          </div>
+        } @empty {
+          <p class="muted pad">Noch keine Hosts.</p>
+        }
+      </div>
+    }
+
+    @case ('settings') {
+      @let st = store.settings();
+      <h2>Einstellungen</h2>
+      <div class="list">
+        <div class="item">
+          <span class="info"><strong>Schriftgröße</strong><span class="muted small">Terminal & Editor</span></span>
+          <button class="ib" (click)="setFont(-1)"><ui-icon name="minus" /></button>
+          <span class="mono">{{ st.fontSize }}</span>
+          <button class="ib" (click)="setFont(1)"><ui-icon name="plus" /></button>
+        </div>
+        <label class="item toggle">
+          <span class="info"><strong>Vorschläge im Terminal</strong><span class="muted small">Befehle, Pfade, History als Chips</span></span>
+          <input type="checkbox" [checked]="st.suggestions" (change)="store.updateSettings({ suggestions: $any($event.target).checked })" />
+        </label>
+        <label class="item toggle">
+          <span class="info"><strong>Shell-Integration</strong><span class="muted small">Dateibrowser folgt dem Terminal (bash/zsh, OSC 7)</span></span>
+          <input type="checkbox" [checked]="st.shellIntegration" (change)="store.updateSettings({ shellIntegration: $any($event.target).checked })" />
+        </label>
+        <label class="item toggle">
+          <span class="info"><strong>Löschen bestätigen</strong></span>
+          <input type="checkbox" [checked]="st.confirmDelete" (change)="store.updateSettings({ confirmDelete: $any($event.target).checked })" />
+        </label>
+        <label class="item toggle">
+          <span class="info"><strong>Versteckte Dateien zeigen</strong></span>
+          <input type="checkbox" [checked]="st.showHidden" (change)="store.updateSettings({ showHidden: $any($event.target).checked })" />
+        </label>
+      </div>
+      <p class="muted pad small">Gespeicherte Passwörter und Schlüssel liegen im privaten App-Speicher des Geräts.</p>
+    }
+  }
+</main>
+
+@if (editing(); as p) {
+  <div class="scrim" (click)="editing.set(null)"></div>
+  <form class="sheet editor" (ngSubmit)="saveProfile(p)" autocomplete="off">
+    <div class="grab"></div>
+    <h3>{{ isExisting(p) ? 'Server bearbeiten' : 'Neuer Server' }}</h3>
+    <label class="field">
+      <span>Host</span>
+      <input name="host" [(ngModel)]="p.host" placeholder="server.example.com oder user@host:port" autocapitalize="off" autocorrect="off" spellcheck="false" required />
+    </label>
+    <div class="two">
+      <label class="field">
+        <span>Benutzer</span>
+        <input name="user" [(ngModel)]="p.username" placeholder="root" autocapitalize="off" autocorrect="off" spellcheck="false" />
+      </label>
+      <label class="field port">
+        <span>Port</span>
+        <input name="port" type="number" inputmode="numeric" [(ngModel)]="p.port" />
+      </label>
+    </div>
+    <label class="field">
+      <span>Name</span>
+      <input name="name" [(ngModel)]="p.name" placeholder="z. B. Produktion" />
+    </label>
+
+    <div class="seg small">
+      <button type="button" [class.on]="p.authKind === 'password'" (click)="p.authKind = 'password'"><ui-icon name="lock" /> Passwort</button>
+      <button type="button" [class.on]="p.authKind === 'key'" (click)="p.authKind = 'key'"><ui-icon name="key" /> Schlüssel</button>
+    </div>
+
+    @if (p.authKind === 'password') {
+      <label class="field">
+        <span>Passwort (leer lassen = bei jeder Verbindung fragen)</span>
+        <input name="pw" type="password" [(ngModel)]="p.password" autocomplete="new-password" />
+      </label>
+    } @else {
+      <label class="field">
+        <span>Schlüssel</span>
+        <select name="key" [(ngModel)]="p.keyId">
+          <option [ngValue]="undefined">– auswählen –</option>
+          @for (k of store.keys(); track k.id) {
+            <option [ngValue]="k.id">{{ k.name }}</option>
+          }
+        </select>
+      </label>
+      <div class="row-actions">
+        <button type="button" class="btn ghost small" (click)="generateKey(p)"><ui-icon name="zap" /> Neu erzeugen</button>
+        <button type="button" class="btn ghost small" (click)="importKey(p)"><ui-icon name="download" /> Importieren</button>
+      </div>
+    }
+
+    <details>
+      <summary>Erweitert</summary>
+      <label class="field">
+        <span>Start-Verzeichnis (Dateibrowser)</span>
+        <input name="dir" [(ngModel)]="p.startDir" placeholder="Home" autocapitalize="off" spellcheck="false" />
+      </label>
+      <label class="field">
+        <span>Befehl nach dem Login</span>
+        <input name="cmd" [(ngModel)]="p.startupCommand" placeholder="z. B. tmux attach || tmux" autocapitalize="off" spellcheck="false" />
+      </label>
+      <div class="colors">
+        @for (c of colors; track c) {
+          <button type="button" class="swatch" [style.background]="c" [class.on]="p.color === c" (click)="p.color = c"></button>
+        }
+      </div>
+    </details>
+
+    <div class="actions">
+      <button type="button" class="btn ghost" (click)="editing.set(null)">Abbrechen</button>
+      <button type="submit" class="btn ghost">Speichern</button>
+      <button type="button" class="btn" (click)="saveProfile(p, true)"><ui-icon name="zap" /> Verbinden</button>
+    </div>
+  </form>
+}

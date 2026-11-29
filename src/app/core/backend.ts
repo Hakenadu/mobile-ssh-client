@@ -1,0 +1,48 @@
+import { ConnectRequest, ConnectResponse, ExecOutput, FileEntry, GeneratedKey } from './models';
+
+export interface ShellHandlers {
+  onData: (data: Uint8Array) => void;
+  onExit: (code: number | null) => void;
+}
+
+/**
+ * Everything the UI needs from the native side. The Tauri implementation talks
+ * to the Rust core; the demo implementation simulates a server so the UI can
+ * be tried in any browser (`npm start`).
+ */
+export abstract class Backend {
+  abstract readonly isDemo: boolean;
+
+  abstract connect(req: ConnectRequest): Promise<ConnectResponse>;
+  abstract disconnect(id: string): Promise<void>;
+  abstract exec(id: string, command: string, timeoutMs?: number): Promise<ExecOutput>;
+
+  abstract openShell(id: string, cols: number, rows: number, handlers: ShellHandlers): Promise<string>;
+  abstract writeShell(shellId: string, data: string): Promise<void>;
+  abstract resizeShell(shellId: string, cols: number, rows: number): Promise<void>;
+  abstract closeShell(shellId: string): Promise<void>;
+
+  abstract list(id: string, path: string): Promise<FileEntry[]>;
+  abstract realpath(id: string, path: string): Promise<string>;
+  abstract read(id: string, path: string, maxBytes?: number): Promise<Uint8Array>;
+  abstract write(id: string, path: string, data: Uint8Array): Promise<void>;
+  abstract mkdir(id: string, path: string): Promise<void>;
+  abstract createFile(id: string, path: string): Promise<void>;
+  abstract rename(id: string, from: string, to: string): Promise<void>;
+  abstract chmod(id: string, path: string, mode: number): Promise<void>;
+  abstract delete(id: string, paths: string[]): Promise<void>;
+  abstract copy(id: string, paths: string[], targetDir: string): Promise<void>;
+
+  abstract generateKey(comment?: string): Promise<GeneratedKey>;
+  abstract publicKey(privateKey: string, passphrase?: string): Promise<string>;
+
+  abstract storeGet<T>(name: string): Promise<T | null>;
+  abstract storeSet(name: string, value: unknown): Promise<void>;
+
+  /** Saves bytes to the local device (save dialog). Returns false if cancelled. */
+  abstract saveLocal(fileName: string, data: Uint8Array): Promise<boolean>;
+}
+
+export function isTauri(): boolean {
+  return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+}
