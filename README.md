@@ -92,7 +92,16 @@ MSSH_TEST_USER=me MSSH_TEST_PASSWORD=… \
 cargo test --test live_server                # gegen einen echten SSH-Server
 ```
 
-Die GitHub-Action `Build` baut bei jedem PR die Web-UI, führt die Rust-Tests gegen einen echten `sshd` aus und erzeugt eine **Android-Debug-APK** als Artefakt. Auf `main` werden zusätzlich Desktop-Installer für Windows, macOS und Linux gebaut.
+Die GitHub-Action `Build` baut bei jedem PR die Web-UI, führt die Rust-Tests gegen einen echten `sshd` aus und erzeugt eine signierte **Android-APK** als Artefakt. Auf `main` wird die APK außerdem als GitHub-Release veröffentlicht (fester Link: `releases/latest/download/mobile-ssh.apk`) und es werden Desktop-Installer für Windows, macOS und Linux gebaut.
+
+### Android-Updates ohne Neuinstallation
+
+Jeder Build bekommt als `versionCode` die Workflow-Laufnummer und wird mit einem festen Release-Schlüssel signiert. Neue APKs lassen sich dadurch einfach über die alte Version installieren, Einstellungen bleiben erhalten. Der Schlüssel liegt in zwei Repository-Secrets (*Settings → Secrets and variables → Actions*):
+
+- `ANDROID_KEYSTORE_BASE64`: der Keystore (PKCS12, Alias `mobilessh`) als Base64
+- `ANDROID_KEYSTORE_PASSWORD`: Passwort von Keystore und Schlüssel
+
+Fehlen die Secrets, signiert CI mit einem Wegwerf-Schlüssel (Warnung im Log); solche APKs lassen sich nicht als Update installieren. Den Keystore gut aufbewahren: geht er verloren, muss die App einmal neu installiert werden.
 
 ## Nächste Schritte
 
