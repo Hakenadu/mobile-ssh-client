@@ -2,6 +2,8 @@ package com.hakenadu.mobilessh
 
 import android.os.Bundle
 import android.view.View
+import android.view.ViewGroup
+import android.webkit.WebView
 import androidx.activity.enableEdgeToEdge
 import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
@@ -33,5 +35,32 @@ class MainActivity : TauriActivity() {
         .setInsets(WindowInsetsCompat.Type.ime(), Insets.NONE)
         .build()
     }
+  }
+
+  /**
+   * After returning from the background some WebViews keep showing a blank
+   * surface until the next touch. Force a layout + redraw once we are visible
+   * again (the web UI additionally repaints the terminal on visibilitychange).
+   */
+  override fun onResume() {
+    super.onResume()
+    val content = findViewById<View>(android.R.id.content)
+    content.post { redraw(content) }
+    content.postDelayed({ redraw(content) }, 300)
+  }
+
+  private fun redraw(view: View) {
+    findWebView(view)?.let {
+      it.requestLayout()
+      it.invalidate()
+    }
+  }
+
+  private fun findWebView(view: View): WebView? {
+    if (view is WebView) return view
+    if (view is ViewGroup) {
+      for (i in 0 until view.childCount) findWebView(view.getChildAt(i))?.let { return it }
+    }
+    return null
   }
 }

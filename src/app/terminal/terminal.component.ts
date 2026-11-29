@@ -291,6 +291,23 @@ export class TerminalComponent implements OnDestroy {
       vv.addEventListener('resize', onVv);
       this.cleanup.push(() => vv.removeEventListener('resize', onVv));
     }
+    // Android drops the WebView's GPU surface while the app is in the
+    // background; on return the canvas stays blank until something forces a
+    // redraw (e.g. a touch). Repaint as soon as the page is visible again.
+    const onVisible = () => {
+      if (document.visibilityState !== 'visible') return;
+      this.repaint();
+      // The surface is sometimes restored a few frames late.
+      setTimeout(() => this.repaint(), 250);
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('pageshow', onVisible);
+    window.addEventListener('focus', onVisible);
+    this.cleanup.push(() => {
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('pageshow', onVisible);
+      window.removeEventListener('focus', onVisible);
+    });
 
     const restored = session.terminals().find((t) => t.id === this.tabId())?.shellId;
     await this.startShell(term, restored);
@@ -810,6 +827,26 @@ export class TerminalComponent implements OnDestroy {
     const paths = JSON.parse(raw) as string[];
     this.send(paths.map((p) => shellQuote(p)).join(' ') + ' ');
     this.term?.focus();
+  }
+
+  /** Redraws the whole viewport; recreates the WebGL renderer if its context died. */
+  private repaint() {
+    const term = this.term;
+    if (!term || this.disposed) return;
+    if (this.webgl) {
+      const canvas = term.element?.querySelector<HTMLCanvasElement>('.xterm-screen canvas:not(.xterm-link-layer)');
+      const gl = canvas?.getContext('webgl2') as WebGL2RenderingContext | null | undefined;
+      if (!gl || gl.isContextLost()) {
+        // Lost without a contextlost event: start over with a fresh renderer.
+        this.webgl.dispose();
+        this.webgl = undefined;
+        this.loadWebgl(term);
+      } else {
+        this.webgl.clearTextureAtlas();
+      }
+    }
+    this.refit();
+    term.refresh(0, term.rows - 1);
   }
 
   private refit() {
