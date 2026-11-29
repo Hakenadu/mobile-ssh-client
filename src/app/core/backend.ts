@@ -1,4 +1,4 @@
-import { ConnectRequest, ConnectResponse, ExecOutput, FileEntry, GeneratedKey } from './models';
+import { ConnectRequest, ConnectResponse, ExecOutput, FileEntry, GeneratedKey, LiveSession, SessionMeta } from './models';
 
 /** Size of the terminal's text area in CSS pixels (sent along with cols/rows). */
 export interface PixelSize {
@@ -19,11 +19,21 @@ export interface ShellHandlers {
 export abstract class Backend {
   abstract readonly isDemo: boolean;
 
-  abstract connect(req: ConnectRequest): Promise<ConnectResponse>;
+  abstract connect(req: ConnectRequest, meta?: SessionMeta): Promise<ConnectResponse>;
+  /** Re-establishes a dropped connection under the same id. */
+  abstract reconnect(id: string): Promise<ConnectResponse>;
   abstract disconnect(id: string): Promise<void>;
+  /** Sessions the native side still holds (after the WebView was recreated). */
+  abstract liveSessions(): Promise<LiveSession[]>;
+  /** Called with the connection id when a connection dropped. */
+  abstract onConnectionLost(cb: (id: string) => void): void;
+  /** Android background service options. */
+  abstract configureKeepAlive(keepAwake: boolean): Promise<void>;
   abstract exec(id: string, command: string, timeoutMs?: number): Promise<ExecOutput>;
 
   abstract openShell(id: string, cols: number, rows: number, handlers: ShellHandlers, px?: PixelSize): Promise<string>;
+  /** Re-attaches to a running shell: replays its recent output, then streams. */
+  abstract attachShell(shellId: string, handlers: ShellHandlers): Promise<void>;
   /** `binary`: every char of `data` is one raw byte (xterm.js `onBinary`). */
   abstract writeShell(shellId: string, data: string, binary?: boolean): Promise<void>;
   abstract resizeShell(shellId: string, cols: number, rows: number, px?: PixelSize): Promise<void>;

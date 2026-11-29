@@ -178,6 +178,9 @@ export class TerminalComponent implements OnDestroy {
   private suggestSeq = 0;
   private dirCache!: DirCache;
   private disposed = false;
+  /** The shell ended because the connection dropped (not by `exit`). */
+  private lostConnection = false;
+  private seenGeneration = 0;
   private sentSize = '';
   private repeatDelay?: ReturnType<typeof setTimeout>;
   private repeatTimer?: ReturnType<typeof setInterval>;
@@ -195,6 +198,12 @@ export class TerminalComponent implements OnDestroy {
 
   constructor() {
     afterNextRender(() => void this.init());
+    effect(() => {
+      const gen = this.session().generation();
+      if (gen === this.seenGeneration) return;
+      this.seenGeneration = gen;
+      void this.resumeAfterReconnect();
+    });
     effect(() => {
       // Refit when the tab becomes visible again.
       if (this.active()) setTimeout(() => this.refit(), 30);
@@ -314,27 +323,70 @@ export class TerminalComponent implements OnDestroy {
       vv.addEventListener('resize', onVv);
       this.cleanup.push(() => vv.removeEventListener('resize', onVv));
     }
+    // Android drops the WebView's GPU surface while the app is in the
+    // background; on return the canvas stays blank until something forces a
+    // redraw (e.g. a touch). Repaint as soon as the page is visible again.
+    const onVisible = () => {
+      if (document.visibilityState !== 'visible') return;
+      this.repaint();
+      // The surface is sometimes restored a few frames late.
+      setTimeout(() => this.repaint(), 250);
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('pageshow', onVisible);
+    window.addEventListener('focus', onVisible);
+    this.cleanup.push(() => {
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('pageshow', onVisible);
+      window.removeEventListener('focus', onVisible);
+    });
 
+    const restored = session.terminals().find((t) => t.id === this.tabId())?.shellId;
+    await this.startShell(term, restored);
+  }
+
+  /** Opens a new shell, or re-attaches to `attachTo` (a shell that kept running natively). */
+  private async startShell(term: Terminal, attachTo?: string) {
+    const session = this.session();
+    const generation = session.generation();
+    const handlers = {
+      onData: (bytes: Uint8Array) => {
+        term.write(bytes);
+        this.armIntegration();
+      },
+      onExit: (code: number | null) => {
+        this.exited.set(code);
+        // No exit status: the channel vanished, i.e. the connection dropped.
+        this.lostConnection = code === null;
+        // The reconnect may already have happened before this exit arrived.
+        if (this.lostConnection && session.generation() !== generation) {
+          setTimeout(() => void this.resumeAfterReconnect(), 0);
+        }
+        term.write(
+          code === null
+            ? `\r\n\x1b[33m[Verbindung unterbrochen]\x1b[0m\r\n`
+            : `\r\n\x1b[2m[Sitzung beendet, Exit-Code ${code}]\x1b[0m\r\n`,
+        );
+      },
+    };
+    if (attachTo) {
+      try {
+        await this.backend.attachShell(attachTo, handlers);
+        this.shellId = attachTo;
+        // Shell integration and the startup command already ran in this shell.
+        this.integrated = true;
+        this.exited.set(undefined);
+        this.redrawRemote();
+        if (this.active()) term.focus();
+        return;
+      } catch {
+        /* the shell is gone: open a new one below */
+      }
+    }
     try {
       this.sentSize = `${term.cols}x${term.rows}`;
-      this.shellId = await this.backend.openShell(
-        session.connId,
-        term.cols,
-        term.rows,
-        {
-          onData: (bytes) => {
-            term.write(bytes);
-            this.armIntegration();
-          },
-          onExit: (code) => {
-            this.exited.set(code);
-            term.write(
-              `\r\n\x1b[2m[Sitzung beendet${code != null ? `, Exit-Code ${code}` : ''}]\x1b[0m\r\n`,
-            );
-          },
-        },
-        this.pixelSize(),
-      );
+      this.shellId = await this.backend.openShell(session.connId, term.cols, term.rows, handlers, this.pixelSize());
+      this.exited.set(undefined);
       if (this.disposed) void this.backend.closeShell(this.shellId);
       // The view may have been refitted while the channel was opening.
       this.scheduleResize();
@@ -345,6 +397,37 @@ export class TerminalComponent implements OnDestroy {
       );
       this.exited.set(null);
     }
+  }
+
+  /** After the connection was re-established: replace the dropped shell. */
+  private async resumeAfterReconnect() {
+    const term = this.term;
+    if (!term || this.disposed || !this.lostConnection) return;
+    this.lostConnection = false;
+    this.integrated = false;
+    this.tracker.reset();
+    // Undo modes a program that died with the old shell may have left on
+    // (alternate screen, mouse tracking, hidden cursor …) without wiping the scrollback.
+    const leaveAlt = term.buffer.active.type === 'alternate' ? '\x1b[?1049l' : '';
+    term.write(
+      leaveAlt +
+        '\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?2004l\x1b[?1l\x1b[?25h\x1b[0m' +
+        '\x1b[2m[Neu verbunden]\x1b[0m\r\n',
+    );
+    await this.startShell(term);
+  }
+
+  /** Makes a re-attached TUI (vim, htop …) repaint: a size change sends SIGWINCH. */
+  private redrawRemote() {
+    const term = this.term;
+    if (!term || !this.shellId) return;
+    const id = this.shellId;
+    this.sentSize = `${term.cols}x${term.rows}`;
+    void this.backend
+      .resizeShell(id, term.cols, Math.max(4, term.rows - 1), this.pixelSize())
+      .then(() => new Promise((r) => setTimeout(r, 80)))
+      .then(() => this.backend.resizeShell(id, term.cols, term.rows, this.pixelSize()))
+      .catch(() => undefined);
   }
 
   /** After the first prompt (output idle), inject shell integration + startup command. */
@@ -1052,6 +1135,26 @@ export class TerminalComponent implements OnDestroy {
     const paths = JSON.parse(raw) as string[];
     this.send(paths.map((p) => shellQuote(p)).join(' ') + ' ');
     this.term?.focus();
+  }
+
+  /** Redraws the whole viewport; recreates the WebGL renderer if its context died. */
+  private repaint() {
+    const term = this.term;
+    if (!term || this.disposed) return;
+    if (this.webgl) {
+      const canvas = term.element?.querySelector<HTMLCanvasElement>('.xterm-screen canvas:not(.xterm-link-layer)');
+      const gl = canvas?.getContext('webgl2') as WebGL2RenderingContext | null | undefined;
+      if (!gl || gl.isContextLost()) {
+        // Lost without a contextlost event: start over with a fresh renderer.
+        this.webgl.dispose();
+        this.webgl = undefined;
+        this.loadWebgl(term);
+      } else {
+        this.webgl.clearTextureAtlas();
+      }
+    }
+    this.refit();
+    term.refresh(0, term.rows - 1);
   }
 
   private refit() {

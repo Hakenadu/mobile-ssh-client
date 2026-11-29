@@ -18,6 +18,16 @@
   }
 
   <section class="main-pane">
+    @if (!s.connected()) {
+      <div class="conn-lost" role="status">
+        @if (s.reconnecting()) {
+          <ui-icon name="loader" class="spin" /> <span>Verbindung unterbrochen, verbinde neu …</span>
+        } @else {
+          <ui-icon name="shield-alert" /> <span>Verbindung unterbrochen</span>
+          <button class="btn small" (click)="sessions.reconnect(s)"><ui-icon name="refresh" /> Neu verbinden</button>
+        }
+      </div>
+    }
     @if (wide || pane !== 'files') {
       <nav class="tabs">
         @if (wide || pane === 'terminal') {
