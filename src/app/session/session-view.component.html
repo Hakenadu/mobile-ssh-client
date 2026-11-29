@@ -50,11 +50,12 @@
           [class.hidden]="showEditor() || activeTerminal() !== t.id"
         />
       } @empty {
-        @if (!showEditor()) {
-          <div class="empty">
-            <ui-icon name="square-terminal" />
-            <p>Keine Shell geöffnet</p>
-            <button class="btn" (click)="newTerminal()"><ui-icon name="plus" /> Neue Shell</button>
+        @if (!showEditor() && (wide || pane === 'terminal')) {
+          <div class="empty-state">
+            <span class="es-icon"><ui-icon name="square-terminal" /></span>
+            <p class="es-title">Keine Shell geöffnet</p>
+            <p class="es-hint">Die Verbindung steht. Öffne eine Shell, um Befehle auszuführen.</p>
+            <button class="btn soft" (click)="newTerminal()"><ui-icon name="plus" /> Neue Shell</button>
           </div>
         }
       }
@@ -64,10 +65,11 @@
         }
       }
       @if (!wide && pane === 'editor' && !paneFile()) {
-        <div class="empty">
-          <ui-icon name="file-code" />
-          <p>Keine Datei geöffnet. Tippe im Dateibrowser auf eine Datei.</p>
-          <button class="btn" (click)="setPane('files')"><ui-icon name="folder" /> Zu den Dateien</button>
+        <div class="empty-state">
+          <span class="es-icon"><ui-icon name="file-code" /></span>
+          <p class="es-title">Keine Datei geöffnet</p>
+          <p class="es-hint">Tippe im Dateibrowser auf eine Datei, um sie hier zu bearbeiten.</p>
+          <button class="btn soft" (click)="setPane('files')"><ui-icon name="folder" /> Zu den Dateien</button>
         </div>
       }
     </div>

@@ -82,18 +82,6 @@
   .hidden { display: none !important; }
 }
 
-.empty {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 12px;
-  color: var(--text-3);
-  padding: 24px;
-  text-align: center;
-  ui-icon { width: 44px; height: 44px; }
-}
 
 .bottom-nav {
   flex: none;
