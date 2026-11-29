@@ -441,44 +441,125 @@ export class TerminalComponent implements OnDestroy {
     }
   }
 
-  /** Turns vertical swipes into wheel events while a TUI runs: xterm.js then
-   *  sends mouse-wheel reports (or arrow keys in the alternate screen). */
+  /**
+   * Touch scrolling. xterm.js' own viewport only reacts to its scrollbar on
+   * touch devices, so vertical drags are handled here, with momentum:
+   * - normal screen: scrolls the scrollback,
+   * - TUI (alternate screen / mouse tracking): wheel events, which xterm.js
+   *   turns into mouse-wheel reports or arrow keys.
+   * Taps are left alone (focus, clicks into TUIs, links).
+   */
   private setupTouchScroll(el: HTMLElement) {
-    let lastY: number | null = null;
+    let startX = 0;
+    let startY = 0;
+    let lastY = 0;
+    let lastT = 0;
+    let velocity = 0; // px per ms, positive = finger moves up = scroll down
     let acc = 0;
-    const start = (e: TouchEvent) => {
-      lastY = this.tui() && e.touches.length === 1 ? e.touches[0].clientY : null;
-      acc = 0;
+    let tracking = false;
+    let dragging = false;
+    let clientX = 0;
+    let clientY = 0;
+    let raf = 0;
+
+    const stopMomentum = () => {
+      cancelAnimationFrame(raf);
+      raf = 0;
     };
-    const move = (e: TouchEvent) => {
-      const target = this.term?.element;
-      if (lastY === null || !target || !this.tui() || e.touches.length !== 1) return;
-      const t = e.touches[0];
-      acc += lastY - t.clientY;
-      lastY = t.clientY;
-      e.preventDefault();
-      e.stopPropagation();
-      const step = Math.max(12, this.cellHeight());
-      while (Math.abs(acc) >= step) {
-        const dir = Math.sign(acc);
-        acc -= dir * step;
-        target.dispatchEvent(
-          new WheelEvent('wheel', {
-            deltaY: dir,
-            deltaMode: WheelEvent.DOM_DELTA_LINE,
-            clientX: t.clientX,
-            clientY: t.clientY,
-            bubbles: true,
-            cancelable: true,
-          }),
-        );
+
+    /** Applies a pixel delta, emitting whole lines. */
+    const scrollBy = (dy: number) => {
+      const term = this.term;
+      if (!term) return;
+      acc += dy;
+      const step = Math.max(8, this.cellHeight());
+      const lines = Math.trunc(acc / step);
+      if (!lines) return;
+      acc -= lines * step;
+      if (this.tui()) {
+        const target = term.element;
+        for (let i = 0; i < Math.abs(lines); i++) {
+          target?.dispatchEvent(
+            new WheelEvent('wheel', {
+              deltaY: Math.sign(lines),
+              deltaMode: WheelEvent.DOM_DELTA_LINE,
+              clientX,
+              clientY,
+              bubbles: true,
+              cancelable: true,
+            }),
+          );
+        }
+      } else {
+        term.scrollLines(lines);
       }
     };
-    const end = () => (lastY = null);
+
+    const start = (e: TouchEvent) => {
+      stopMomentum();
+      tracking = e.touches.length === 1;
+      dragging = false;
+      if (!tracking) return;
+      const t = e.touches[0];
+      startX = t.clientX;
+      startY = lastY = clientY = t.clientY;
+      clientX = t.clientX;
+      lastT = e.timeStamp;
+      velocity = 0;
+      acc = 0;
+    };
+
+    const move = (e: TouchEvent) => {
+      if (!tracking || e.touches.length !== 1) return;
+      const t = e.touches[0];
+      if (!dragging) {
+        const dy = Math.abs(t.clientY - startY);
+        const dx = Math.abs(t.clientX - startX);
+        if (dy < 8 || dy < dx) {
+          if (dx > 12) tracking = false; // horizontal gesture: not ours
+          return;
+        }
+        dragging = true;
+        lastY = t.clientY;
+      }
+      e.preventDefault();
+      e.stopPropagation();
+      const dy = lastY - t.clientY;
+      const dt = Math.max(1, e.timeStamp - lastT);
+      // Smoothed velocity for the fling.
+      velocity = 0.75 * (dy / dt) + 0.25 * velocity;
+      lastY = t.clientY;
+      lastT = e.timeStamp;
+      clientX = t.clientX;
+      clientY = t.clientY;
+      scrollBy(dy);
+    };
+
+    const end = (e: TouchEvent) => {
+      if (!tracking) return;
+      tracking = false;
+      if (!dragging) return;
+      dragging = false;
+      e.stopPropagation();
+      // No fling if the finger rested before lifting.
+      if (e.timeStamp - lastT > 80 || Math.abs(velocity) < 0.25) return;
+      let v = Math.max(-6, Math.min(6, velocity));
+      let prev = performance.now();
+      const step = (now: number) => {
+        const dt = Math.min(48, now - prev);
+        prev = now;
+        scrollBy(v * dt);
+        v *= Math.pow(0.95, dt / 16);
+        raf = Math.abs(v) > 0.03 ? requestAnimationFrame(step) : 0;
+      };
+      raf = requestAnimationFrame(step);
+    };
+
     el.addEventListener('touchstart', start, { capture: true, passive: true });
     el.addEventListener('touchmove', move, { capture: true, passive: false });
-    el.addEventListener('touchend', end, { capture: true, passive: true });
-    el.addEventListener('touchcancel', end, { capture: true, passive: true });
+    el.addEventListener('touchend', end, { capture: true });
+    el.addEventListener('touchcancel', end, { capture: true });
+    this.cleanup.push(stopMomentum);
   }
 
   private cellHeight(): number {
