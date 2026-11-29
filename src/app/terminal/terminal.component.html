@@ -14,7 +14,44 @@
   }
 </div>
 
-<div class="xterm-host" #host (dragover)="onDragOver($event)" (drop)="onDrop($event)"></div>
+<div class="term-area" #area>
+  <div class="xterm-host" #host (dragover)="onDragOver($event)" (drop)="onDrop($event)"></div>
+
+  @if (selecting()) {
+    @if (handles(); as h) {
+      @if (h.start.visible) {
+        <div
+          class="handle start"
+          [style.left.px]="h.start.x"
+          [style.top.px]="h.start.y"
+          (pointerdown)="handleDown($event, 'start')"
+          (pointermove)="handleMove($event)"
+          (pointerup)="handleUp($event)"
+          (pointercancel)="handleUp($event)"
+          (contextmenu)="$event.preventDefault()"
+        ></div>
+      }
+      @if (h.end.visible) {
+        <div
+          class="handle end"
+          [style.left.px]="h.end.x"
+          [style.top.px]="h.end.y"
+          (pointerdown)="handleDown($event, 'end')"
+          (pointermove)="handleMove($event)"
+          (pointerup)="handleUp($event)"
+          (pointercancel)="handleUp($event)"
+          (contextmenu)="$event.preventDefault()"
+        ></div>
+      }
+    }
+    <div class="sel-bar" [class.bottom]="handles()?.barBottom" (pointerdown)="$event.preventDefault()">
+      <button (click)="copySelection()"><ui-icon name="copy" /><span>Kopieren</span></button>
+      <button (click)="selectScreen()" title="Sichtbaren Bildschirm markieren">Bildschirm</button>
+      <button (click)="selectAll()" title="Gesamten Verlauf markieren">Alles</button>
+      <button class="close" (click)="exitSelection()" title="Markierung aufheben"><ui-icon name="x" /></button>
+    </div>
+  }
+</div>
 
 @if (suggestions().length && !tui()) {
   <div class="suggestions" role="listbox" aria-label="Vorschläge">

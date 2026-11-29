@@ -43,12 +43,84 @@
   }
 }
 
+.term-area {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
 .xterm-host {
   flex: 1;
   min-height: 0;
   padding: 6px 4px 0 8px;
   overflow: hidden;
   background: var(--term-bg);
+  // Long-press is ours (selection mode): no native text selection or callout.
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+// Selection handles: a teardrop below the first / last selected cell.
+.handle {
+  position: absolute;
+  z-index: 6;
+  width: 22px;
+  height: 22px;
+  margin-top: 0;
+  background: var(--accent);
+  touch-action: none;
+  box-shadow: 0 2px 6px rgb(0 0 0 / 40%);
+  // Larger invisible touch target.
+  &::after {
+    content: '';
+    position: absolute;
+    inset: -14px;
+  }
+  &.start {
+    margin-left: -22px;
+    border-radius: 50% 0 50% 50%;
+  }
+  &.end {
+    border-radius: 0 50% 50% 50%;
+  }
+}
+
+.sel-bar {
+  position: absolute;
+  z-index: 7;
+  top: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  gap: 2px;
+  padding: 4px;
+  border-radius: 14px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  box-shadow: 0 6px 20px rgb(0 0 0 / 45%);
+  white-space: nowrap;
+  &.bottom {
+    top: auto;
+    bottom: 10px;
+  }
+  button {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 36px;
+    padding: 0 12px;
+    border-radius: 10px;
+    color: var(--text-1);
+    font-weight: 600;
+    font-size: 13px;
+    &:active { background: var(--surface-3); }
+    ui-icon { width: 16px; height: 16px; }
+    &:first-child { color: var(--accent-2); }
+    &.close { padding: 0 9px; color: var(--text-2); }
+  }
 }
 
 .suggestions {
