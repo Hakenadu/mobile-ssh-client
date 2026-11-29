@@ -32,6 +32,7 @@ import {
 } from './completion';
 import { DirCache } from '../files/dir-cache';
 import { SpecialKey, applyCtrl, encodeSpecialKey } from './keys';
+import { CellPos, orderPos, selectionLength, wordAt, writeClipboard } from './selection';
 
 interface ExtraKey {
   label: string;
@@ -47,6 +48,15 @@ interface ExtraKey {
 }
 
 type Modifier = 'ctrl' | 'alt' | 'shift' | 'fn';
+
+interface HandlePos {
+  x: number;
+  y: number;
+  visible: boolean;
+}
+
+/** Hold this long without moving to start selecting. */
+const LONG_PRESS_MS = 450;
 
 const MOD_KEYS: ExtraKey[] = [
   { label: 'Esc', key: 'esc' },
@@ -135,6 +145,7 @@ export class TerminalComponent implements OnDestroy {
   private store = inject(StoreService);
   private dialogs = inject(DialogService);
   private host = viewChild.required<ElementRef<HTMLDivElement>>('host');
+  private area = viewChild.required<ElementRef<HTMLDivElement>>('area');
   private searchInput = viewChild<ElementRef<HTMLInputElement>>('searchInput');
 
   readonly ctrl = signal(false);
@@ -148,6 +159,9 @@ export class TerminalComponent implements OnDestroy {
   readonly exited = signal<number | null | undefined>(undefined);
   readonly searching = signal(false);
   readonly showKeys = signal(matchMedia('(pointer: coarse)').matches);
+  /** Touch selection mode: handles + copy bar, keyboard stays closed. */
+  readonly selecting = signal(false);
+  readonly handles = signal<{ start: HandlePos; end: HandlePos; barBottom: boolean } | null>(null);
 
   private term?: Terminal;
   private webgl?: WebglAddon;
@@ -169,6 +183,15 @@ export class TerminalComponent implements OnDestroy {
   private repeatTimer?: ReturnType<typeof setInterval>;
   private repeatFired = false;
   private cleanup: (() => void)[] = [];
+  /** Selection ends (inclusive). `selAnchor` stays put while the other end moves. */
+  private selAnchor: CellPos = { col: 0, row: 0 };
+  private selFocus: CellPos = { col: 0, row: 0 };
+  /** Word picked by the long-press; dragging extends from its far side. */
+  private selWord?: [CellPos, CellPos];
+  private applyingSelection = false;
+  private lastTouch = 0;
+  private dragHandle?: { pointerId: number; offsetY: number };
+  private autoScroll?: ReturnType<typeof setInterval>;
 
   constructor() {
     afterNextRender(() => void this.init());
@@ -265,6 +288,15 @@ export class TerminalComponent implements OnDestroy {
     term.buffer.onBufferChange(() => this.updateTuiState());
     term.onResize(() => this.scheduleResize());
     this.setupTouchScroll(this.host().nativeElement);
+    this.setupSelectionGuards(this.host().nativeElement);
+    term.onSelectionChange(() => {
+      if (this.applyingSelection || !this.selecting()) return;
+      // Cleared by the terminal itself (buffer switch, reset, mouse click).
+      if (!term.hasSelection()) this.exitSelection();
+      else this.updateHandles();
+    });
+    term.onRender(() => this.selecting() && this.updateHandles());
+    term.onResize(() => this.selecting() && this.applySelection());
     term.textarea?.addEventListener('focus', () => (session.lastTerminal = this.tabId()));
 
     session.registerSink(this.tabId(), {
@@ -395,6 +427,16 @@ export class TerminalComponent implements OnDestroy {
     let clientX = 0;
     let clientY = 0;
     let raf = 0;
+    let pressTimer: ReturnType<typeof setTimeout> | undefined;
+    /** The long-press fired during this touch. */
+    let pressed = false;
+    /** Touch sequence started while the selection mode was on. */
+    let wasSelecting = false;
+
+    const cancelPress = () => {
+      clearTimeout(pressTimer);
+      pressTimer = undefined;
+    };
 
     const stopMomentum = () => {
       cancelAnimationFrame(raf);
@@ -431,9 +473,13 @@ export class TerminalComponent implements OnDestroy {
 
     const start = (e: TouchEvent) => {
       stopMomentum();
+      cancelPress();
+      this.lastTouch = Date.now();
       tracking = e.touches.length === 1;
       dragging = false;
+      pressed = false;
       if (!tracking) return;
+      wasSelecting = this.selecting();
       const t = e.touches[0];
       startX = t.clientX;
       startY = lastY = clientY = t.clientY;
@@ -441,11 +487,27 @@ export class TerminalComponent implements OnDestroy {
       lastT = e.timeStamp;
       velocity = 0;
       acc = 0;
+      pressTimer = setTimeout(() => {
+        pressTimer = undefined;
+        if (!tracking || dragging) return;
+        pressed = true;
+        this.startSelectionAt(startX, startY);
+      }, LONG_PRESS_MS);
     };
 
     const move = (e: TouchEvent) => {
+      this.lastTouch = Date.now();
+      if (e.touches.length !== 1) cancelPress();
       if (!tracking || e.touches.length !== 1) return;
       const t = e.touches[0];
+      if (pressed) {
+        // Finger still down after the long-press: drag to extend the selection.
+        e.preventDefault();
+        e.stopPropagation();
+        this.extendSelectionTo(t.clientX, t.clientY);
+        return;
+      }
+      if (pressTimer && Math.hypot(t.clientX - startX, t.clientY - startY) > 8) cancelPress();
       if (!dragging) {
         const dy = Math.abs(t.clientY - startY);
         const dx = Math.abs(t.clientX - startX);
@@ -470,9 +532,28 @@ export class TerminalComponent implements OnDestroy {
     };
 
     const end = (e: TouchEvent) => {
+      this.lastTouch = Date.now();
+      cancelPress();
       if (!tracking) return;
       tracking = false;
-      if (!dragging) return;
+      if (pressed) {
+        pressed = false;
+        this.stopAutoScroll();
+        // No synthetic mouse events: they would focus the textarea (soft
+        // keyboard) or click into a TUI.
+        if (e.cancelable) e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
+      if (!dragging) {
+        if (wasSelecting && this.selecting()) {
+          // A tap ends the selection mode without opening the keyboard.
+          if (e.cancelable) e.preventDefault();
+          e.stopPropagation();
+          this.exitSelection();
+        }
+        return;
+      }
       dragging = false;
       e.stopPropagation();
       // No fling if the finger rested before lifting.
@@ -493,7 +574,230 @@ export class TerminalComponent implements OnDestroy {
     el.addEventListener('touchmove', move, { capture: true, passive: false });
     el.addEventListener('touchend', end, { capture: true });
     el.addEventListener('touchcancel', end, { capture: true });
-    this.cleanup.push(stopMomentum);
+    this.cleanup.push(stopMomentum, cancelPress);
+  }
+
+  /**
+   * On touch devices xterm.js' context menu handler (fired by a long-press)
+   * moves its textarea under the finger and selects it, which pops up the
+   * soft keyboard. The selection mode replaces it.
+   */
+  private setupSelectionGuards(el: HTMLElement) {
+    const recentTouch = () => Date.now() - this.lastTouch < 1200;
+    const onContext = (e: Event) => {
+      if (!recentTouch()) return;
+      e.preventDefault();
+      e.stopPropagation();
+    };
+    const onMouseDown = (e: MouseEvent) => {
+      // Compatibility mouse events of a touch while selecting.
+      if (this.selecting() && recentTouch()) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    };
+    el.addEventListener('contextmenu', onContext, { capture: true });
+    el.addEventListener('mousedown', onMouseDown, { capture: true });
+  }
+
+  // ---- touch selection ---------------------------------------------------
+
+  private screenRect(): DOMRect | undefined {
+    return this.term?.element?.querySelector<HTMLElement>('.xterm-screen')?.getBoundingClientRect();
+  }
+
+  /** Buffer cell under a client point (clamped to the visible screen). */
+  private posFromPoint(x: number, y: number): CellPos | undefined {
+    const term = this.term;
+    const r = this.screenRect();
+    if (!term || !r || !r.width || !r.height) return undefined;
+    const cw = r.width / term.cols;
+    const ch = r.height / term.rows;
+    const col = Math.min(term.cols - 1, Math.max(0, Math.floor((x - r.left) / cw)));
+    const vrow = Math.min(term.rows - 1, Math.max(0, Math.floor((y - r.top) / ch)));
+    return { col, row: vrow + term.buffer.active.viewportY };
+  }
+
+  private startSelectionAt(x: number, y: number) {
+    const term = this.term;
+    const pos = this.posFromPoint(x, y);
+    if (!term || !pos) return;
+    this.selWord = wordAt(term.buffer.active, pos, term.cols);
+    [this.selAnchor, this.selFocus] = this.selWord;
+    this.selecting.set(true);
+    this.applySelection();
+    // Close the keyboard: the terminal gets its full height back.
+    term.blur();
+    (document.activeElement as HTMLElement | null)?.blur?.();
+    try {
+      navigator.vibrate?.(12);
+    } catch {
+      // not allowed - fine
+    }
+  }
+
+  /** Long-press drag: extends from the word that was pressed. */
+  private extendSelectionTo(x: number, y: number) {
+    this.autoScrollFor(y, () => this.extendSelectionTo(x, y));
+    const pos = this.posFromPoint(x, y);
+    if (!pos || !this.selWord) return;
+    const [ws, we] = this.selWord;
+    if (pos.row < ws.row || (pos.row === ws.row && pos.col < ws.col)) {
+      this.selAnchor = we;
+    } else {
+      this.selAnchor = ws;
+    }
+    this.selFocus = pos;
+    if (pos.row === ws.row && pos.col >= ws.col && pos.col <= we.col) {
+      this.selAnchor = ws;
+      this.selFocus = we;
+    }
+    this.applySelection();
+  }
+
+  private applySelection() {
+    const term = this.term;
+    if (!term) return;
+    const [s, e] = orderPos(this.selAnchor, this.selFocus);
+    this.applyingSelection = true;
+    try {
+      term.select(s.col, s.row, selectionLength(s, e, term.cols));
+    } finally {
+      this.applyingSelection = false;
+    }
+    this.updateHandles();
+  }
+
+  private updateHandles() {
+    const term = this.term;
+    const r = this.screenRect();
+    if (!term || !r) return;
+    const a = this.area().nativeElement.getBoundingClientRect();
+    const [s, e] = orderPos(this.selAnchor, this.selFocus);
+    const cw = r.width / term.cols;
+    const ch = r.height / term.rows;
+    const top = term.buffer.active.viewportY;
+    const place = (p: CellPos, right: boolean): HandlePos => {
+      const vrow = p.row - top;
+      return {
+        x: r.left - a.left + (p.col + (right ? 1 : 0)) * cw,
+        y: r.top - a.top + (vrow + 1) * ch,
+        visible: vrow >= 0 && vrow < term.rows,
+      };
+    };
+    const start = place(s, false);
+    const end = place(e, true);
+    // Keep the action bar away from the selected text.
+    const barBottom = start.visible && start.y < 70;
+    const cur = this.handles();
+    if (
+      cur &&
+      cur.barBottom === barBottom &&
+      [cur.start, cur.end].every((h, i) => {
+        const n = i ? end : start;
+        return h.x === n.x && h.y === n.y && h.visible === n.visible;
+      })
+    )
+      return;
+    this.handles.set({ start, end, barBottom });
+  }
+
+  handleDown(e: PointerEvent, which: 'start' | 'end') {
+    e.preventDefault();
+    e.stopPropagation();
+    (e.target as HTMLElement).setPointerCapture(e.pointerId);
+    const [s, en] = orderPos(this.selAnchor, this.selFocus);
+    // The other end stays fixed.
+    this.selAnchor = which === 'start' ? en : s;
+    this.selFocus = which === 'start' ? s : en;
+    this.selWord = undefined;
+    // The finger sits below the handle; aim at the text line above it.
+    const ch = this.cellHeight();
+    const h = this.handles();
+    const hy = which === 'start' ? h?.start.y : h?.end.y;
+    const a = this.area().nativeElement.getBoundingClientRect();
+    this.dragHandle = {
+      pointerId: e.pointerId,
+      offsetY: hy !== undefined ? e.clientY - (a.top + hy - ch / 2) : ch,
+    };
+  }
+
+  handleMove(e: PointerEvent) {
+    const d = this.dragHandle;
+    if (!d || d.pointerId !== e.pointerId) return;
+    e.preventDefault();
+    const x = e.clientX;
+    const y = e.clientY - d.offsetY;
+    const move = () => {
+      const pos = this.posFromPoint(x, y);
+      if (!pos) return;
+      this.selFocus = pos;
+      this.applySelection();
+    };
+    this.autoScrollFor(y, move);
+    move();
+  }
+
+  handleUp(e: PointerEvent) {
+    if (this.dragHandle?.pointerId !== e.pointerId) return;
+    this.dragHandle = undefined;
+    this.stopAutoScroll();
+  }
+
+  /** Scrolls the scrollback while a selection drag sits at the top / bottom edge. */
+  private autoScrollFor(y: number, step: () => void) {
+    const term = this.term;
+    const r = this.screenRect();
+    if (!term || !r) return;
+    const ch = r.height / term.rows;
+    const dir = y < r.top + ch * 0.5 ? -1 : y > r.bottom - ch * 0.5 ? 1 : 0;
+    this.stopAutoScroll();
+    if (!dir || term.buffer.active.type !== 'normal') return;
+    this.autoScroll = setInterval(() => {
+      term.scrollLines(dir);
+      step();
+    }, 70);
+  }
+
+  private stopAutoScroll() {
+    clearInterval(this.autoScroll);
+    this.autoScroll = undefined;
+  }
+
+  selectAll() {
+    const term = this.term;
+    if (!term) return;
+    const buf = term.buffer.active;
+    this.selAnchor = { col: 0, row: 0 };
+    this.selFocus = { col: term.cols - 1, row: buf.length - 1 };
+    this.selWord = undefined;
+    this.selecting.set(true);
+    this.applySelection();
+  }
+
+  selectScreen() {
+    const term = this.term;
+    if (!term) return;
+    const top = term.buffer.active.viewportY;
+    this.selAnchor = { col: 0, row: top };
+    this.selFocus = { col: term.cols - 1, row: top + term.rows - 1 };
+    this.selWord = undefined;
+    this.selecting.set(true);
+    this.applySelection();
+  }
+
+  exitSelection() {
+    this.stopAutoScroll();
+    this.dragHandle = undefined;
+    this.selWord = undefined;
+    this.selecting.set(false);
+    this.handles.set(null);
+    this.applyingSelection = true;
+    try {
+      this.term?.clearSelection();
+    } finally {
+      this.applyingSelection = false;
+    }
   }
 
   private cellHeight(): number {
@@ -692,16 +996,20 @@ export class TerminalComponent implements OnDestroy {
     this.term?.focus();
   }
 
-  copySelection() {
+  async copySelection() {
     const sel = this.term?.getSelection();
     if (!sel) {
-      this.dialogs.toast('Nichts markiert. Lange tippen oder ziehen zum Markieren.');
+      this.dialogs.toast('Nichts markiert. Zum Markieren lange auf den Text drücken.');
       return;
     }
-    navigator.clipboard.writeText(sel).then(
-      () => this.dialogs.toast('Kopiert', 'success'),
-      () => this.dialogs.toast('Zwischenablage nicht verfügbar', 'error'),
-    );
+    const ok = await writeClipboard(sel);
+    if (ok) {
+      const lines = sel.split('\n').length;
+      this.dialogs.toast(lines > 1 ? `Kopiert (${lines} Zeilen)` : 'Kopiert', 'success');
+      if (this.selecting()) this.exitSelection();
+    } else {
+      this.dialogs.toast('Zwischenablage nicht verfügbar', 'error');
+    }
   }
 
   zoom(delta: number) {
@@ -772,6 +1080,7 @@ export class TerminalComponent implements OnDestroy {
 
   ngOnDestroy() {
     this.disposed = true;
+    this.stopAutoScroll();
     this.resizeObs?.disconnect();
     this.cleanup.forEach((fn) => fn());
     this.stopRepeat();
