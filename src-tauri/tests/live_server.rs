@@ -74,5 +74,38 @@ async fn connect_exec_and_sftp_roundtrip() {
         .unwrap();
     assert_eq!(out.code, Some(0));
 
+    // 5. Public key login with a freshly generated Ed25519 key (like the
+    //    "Schlüssel erzeugen" button): install it, then log in with it.
+    let mut rng = rand::rng();
+    let key = russh::keys::PrivateKey::random(&mut rng, russh::keys::Algorithm::Ed25519).unwrap();
+    let private = key
+        .to_openssh(russh::keys::ssh_key::LineEnding::LF)
+        .unwrap()
+        .to_string();
+    let public = key.public_key().to_openssh().unwrap();
+    let ssh_dir = ssh::join_path(&info.home, ".ssh");
+    let setup = format!(
+        "mkdir -p {d} && chmod 700 {d} && cp -f {d}/authorized_keys {d}/authorized_keys.mssh-bak 2>/dev/null; echo {k} >> {d}/authorized_keys && chmod 600 {d}/authorized_keys",
+        d = ssh::sh_quote(&ssh_dir),
+        k = ssh::sh_quote(&public)
+    );
+    assert_eq!(ssh::exec(&conn, &setup, 5_000).await.unwrap().code, Some(0));
     ssh::disconnect(&conn).await;
+
+    let mut key_req = request(None).unwrap();
+    key_req.known_host_key = Some(fingerprint);
+    // Same JSON the UI sends, to catch serialization mismatches.
+    key_req.auth = serde_json::from_value(serde_json::json!({
+        "kind": "key", "privateKey": private
+    }))
+    .unwrap();
+    let (key_conn, _) = ssh::connect(key_req).await.expect("public key login");
+    let restore = format!(
+        "if [ -f {d}/authorized_keys.mssh-bak ]; then mv -f {d}/authorized_keys.mssh-bak {d}/authorized_keys; else rm -f {d}/authorized_keys; fi",
+        d = ssh::sh_quote(&ssh_dir)
+    );
+    let out = ssh::exec(&key_conn, "whoami", 5_000).await.unwrap();
+    assert!(!out.stdout.trim().is_empty());
+    let _ = ssh::exec(&key_conn, &restore, 5_000).await;
+    ssh::disconnect(&key_conn).await;
 }
