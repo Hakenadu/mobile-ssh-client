@@ -1,6 +1,6 @@
 import { Channel, invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { Backend, ShellHandlers } from './backend';
+import { Backend, ShellHandlers, PixelSize } from './backend';
 import {
   ConnectRequest,
   ConnectResponse,
@@ -57,18 +57,31 @@ export class TauriBackend extends Backend {
     return call<ExecOutput>('ssh_exec', { id, command, timeoutMs });
   }
 
-  async openShell(id: string, cols: number, rows: number, handlers: ShellHandlers) {
+  async openShell(id: string, cols: number, rows: number, handlers: ShellHandlers, px?: PixelSize) {
     const onData = new Channel<unknown>();
     onData.onmessage = (msg) => handlers.onData(toBytes(msg));
-    const shellId = await call<string>('shell_open', { id, cols, rows, onData });
+    const shellId = await call<string>('shell_open', {
+      id,
+      cols,
+      rows,
+      pixelWidth: px ? Math.round(px.width) : null,
+      pixelHeight: px ? Math.round(px.height) : null,
+      onData,
+    });
     this.exitHandlers.set(shellId, handlers.onExit);
     return shellId;
   }
-  writeShell(shellId: string, data: string) {
-    return call<void>('shell_write', { shellId, data });
+  writeShell(shellId: string, data: string, binary = false) {
+    return call<void>('shell_write', { shellId, data, binary });
   }
-  resizeShell(shellId: string, cols: number, rows: number) {
-    return call<void>('shell_resize', { shellId, cols, rows });
+  resizeShell(shellId: string, cols: number, rows: number, px?: PixelSize) {
+    return call<void>('shell_resize', {
+      shellId,
+      cols,
+      rows,
+      pixelWidth: px ? Math.round(px.width) : null,
+      pixelHeight: px ? Math.round(px.height) : null,
+    });
   }
   closeShell(shellId: string) {
     this.exitHandlers.delete(shellId);

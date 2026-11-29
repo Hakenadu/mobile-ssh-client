@@ -81,7 +81,12 @@ jobs:
           workspaces: src-tauri
       - run: npm ci
       - name: Generate Android project
-        run: npx tauri android init --ci
+        run: |
+          npx tauri android init --ci
+          # Keyboard-aware MainActivity (keeps the terminal above the soft keyboard).
+          target=$(find src-tauri/gen/android/app/src/main -name MainActivity.kt)
+          test -n "$target"
+          cp src-tauri/android-overrides/MainActivity.kt "$target"
       - name: Build APK (arm64 + x86_64 emulator)
         run: npx tauri android build --debug --apk --target aarch64 --target x86_64
       - uses: actions/upload-artifact@v4

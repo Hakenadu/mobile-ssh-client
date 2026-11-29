@@ -16,7 +16,7 @@
 
 <div class="xterm-host" #host (dragover)="onDragOver($event)" (drop)="onDrop($event)"></div>
 
-@if (suggestions().length) {
+@if (suggestions().length && !tui()) {
   <div class="suggestions" role="listbox" aria-label="Vorschläge">
     @for (s of suggestions(); track s.kind + s.label) {
       <button class="chip" [class]="'chip k-' + s.kind" (pointerdown)="$event.preventDefault()" (click)="applySuggestion(s)">
@@ -35,13 +35,17 @@
 
 @if (showKeys()) {
   <div class="keys">
-    @for (k of keys; track $index) {
+    @for (k of keys(); track k.label + (k.key ?? '') + (k.mod ?? '')) {
       <button
         class="key"
-        [class.on]="(k.mod === 'ctrl' && ctrl()) || (k.mod === 'alt' && alt())"
+        [class.on]="isOn(k)"
         [attr.title]="k.title ?? k.label"
-        (pointerdown)="$event.preventDefault()"
-        (click)="pressKey(k)"
+        (pointerdown)="keyDown($event, k)"
+        (pointerup)="stopRepeat()"
+        (pointercancel)="stopRepeat()"
+        (pointerleave)="stopRepeat()"
+        (contextmenu)="$event.preventDefault()"
+        (click)="keyClick(k)"
       >
         @if (k.icon) { <ui-icon [name]="k.icon" /> } @else { {{ k.label }} }
       </button>

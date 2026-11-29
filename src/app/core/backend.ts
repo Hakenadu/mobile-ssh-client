@@ -1,5 +1,11 @@
 import { ConnectRequest, ConnectResponse, ExecOutput, FileEntry, GeneratedKey } from './models';
 
+/** Size of the terminal's text area in CSS pixels (sent along with cols/rows). */
+export interface PixelSize {
+  width: number;
+  height: number;
+}
+
 export interface ShellHandlers {
   onData: (data: Uint8Array) => void;
   onExit: (code: number | null) => void;
@@ -17,9 +23,10 @@ export abstract class Backend {
   abstract disconnect(id: string): Promise<void>;
   abstract exec(id: string, command: string, timeoutMs?: number): Promise<ExecOutput>;
 
-  abstract openShell(id: string, cols: number, rows: number, handlers: ShellHandlers): Promise<string>;
-  abstract writeShell(shellId: string, data: string): Promise<void>;
-  abstract resizeShell(shellId: string, cols: number, rows: number): Promise<void>;
+  abstract openShell(id: string, cols: number, rows: number, handlers: ShellHandlers, px?: PixelSize): Promise<string>;
+  /** `binary`: every char of `data` is one raw byte (xterm.js `onBinary`). */
+  abstract writeShell(shellId: string, data: string, binary?: boolean): Promise<void>;
+  abstract resizeShell(shellId: string, cols: number, rows: number, px?: PixelSize): Promise<void>;
   abstract closeShell(shellId: string): Promise<void>;
 
   abstract list(id: string, path: string): Promise<FileEntry[]>;

@@ -133,6 +133,10 @@
           <input type="checkbox" [checked]="st.shellIntegration" (change)="store.updateSettings({ shellIntegration: $any($event.target).checked })" />
         </label>
         <label class="item toggle">
+          <span class="info"><strong>GPU-Rendering im Terminal</strong><span class="muted small">WebGL, deutlich flüssiger bei TUIs wie vim, htop, opencode</span></span>
+          <input type="checkbox" [checked]="st.gpuRendering" (change)="store.updateSettings({ gpuRendering: $any($event.target).checked })" />
+        </label>
+        <label class="item toggle">
           <span class="info"><strong>Löschen bestätigen</strong></span>
           <input type="checkbox" [checked]="st.confirmDelete" (change)="store.updateSettings({ confirmDelete: $any($event.target).checked })" />
         </label>
